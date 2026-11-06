@@ -94,19 +94,24 @@ func TestWindowsNpmArgumentsDoNotPassThroughAShell(t *testing.T) {
 		"codex":  filepath.Join("@openai", "codex", "bin", "codex.js"),
 		"claude": filepath.Join("@anthropic-ai", "claude-code", "cli.js"),
 	} {
-		path := filepath.Join(t.TempDir(), "space & 日本語", name+".cmd")
-		args := []string{"hello & echo wrong", `%PATH%`, `a"b`, `C:\space path\`}
-		cmd := agentCommand(path, args...)
-		hideWindow(cmd)
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		json.Unmarshal(out, &got)
-		want := append([]string{filepath.Join(filepath.Dir(path), "node_modules", script)}, args...)
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("arguments changed: %q, want %q", got, want)
+		dir := filepath.Join(t.TempDir(), "space & 日本語")
+		for path, modules := range map[string]string{
+			filepath.Join(dir, name+".cmd"):                         filepath.Join(dir, "node_modules"),
+			filepath.Join(dir, "node_modules", ".bin", name+".cmd"): filepath.Join(dir, "node_modules"),
+		} {
+			args := []string{"hello & echo wrong", `%PATH%`, `a"b`, `C:\space path\`}
+			cmd := agentCommand(path, args...)
+			hideWindow(cmd)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			json.Unmarshal(out, &got)
+			want := append([]string{filepath.Join(modules, script)}, args...)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: arguments changed: %q, want %q", path, got, want)
+			}
 		}
 	}
 }

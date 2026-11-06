@@ -412,3 +412,43 @@ func TestFilesystemNotificationsDeliverFramesAndCancel(t *testing.T) {
 		})
 	}
 }
+
+// On a first run, AddOns.txt has no bit lines yet, or WoW writes it only after the app starts. The addon's first
+// packet, its hello, is then new and the app must read it.
+func TestOutboxReadsTheFirstPacketOfAFirstRun(t *testing.T) {
+	dir := t.TempDir()
+	before := filepath.Join(dir, "ACCOUNT", "AddOns.txt")
+	after := filepath.Join(dir, "OTHER", "AddOns.txt")
+	o := newOutbox(dir)
+	now := time.Unix(1790000000, 0)
+	read := func(path string, text string) []packet {
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		os.WriteFile(path, []byte(text), 0o644)
+		mtime := now.Add(-time.Second)
+		os.Chtimes(path, mtime, mtime)
+		if err := o.scan(now); err != nil {
+			t.Fatal(err)
+		}
+		if f := o.files[path]; f != nil {
+			f.pending = true
+		}
+		o.poll(now)
+		now = now.Add(settleFor)
+		got := o.poll(now)
+		now = now.Add(40 * time.Millisecond)
+		return got
+	}
+	if got := read(before, "Blizzard_Other: enabled\r\n"); len(got) != 0 {
+		t.Fatalf("a file without bit lines read as a packet: %+v", got)
+	}
+	for i, path := range []string{before, after} {
+		seq := i + 1
+		var got []packet
+		for _, f := range encodeFrames(strings.Replace(replyJSON, `"seq":7`, fmt.Sprintf(`"seq":%d`, seq), 1), 90) {
+			got = append(got, read(path, addOnsText(f))...)
+		}
+		if len(got) != 1 || got[0].Seq != float64(seq) {
+			t.Fatalf("%s: the first packet was not read: %+v", path, got)
+		}
+	}
+}

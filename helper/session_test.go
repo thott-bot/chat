@@ -121,6 +121,8 @@ func TestSessionBridgesCodexEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	log, hold, work := filepath.Join(t.TempDir(), "codex.log"), filepath.Join(t.TempDir(), "hold"), filepath.Join(home, "ManaBar")
+	open := filepath.Join(t.TempDir(), "open")
+	t.Setenv("CODEX_OPEN", open)
 	t.Setenv("THOTT_BOT_CHAT_TEST_MODE", "codex")
 	t.Setenv("CODEX_LOG", log)
 	t.Setenv("CODEX_HOLD", hold)
@@ -158,25 +160,41 @@ func TestSessionBridgesCodexEndToEnd(t *testing.T) {
 		return p
 	}
 
-	waitFor("Codex ready with its threads", func(p payload) bool {
-		return p.Codex == "ready" && len(p.Models) == 1 && len(p.Threads) == 1 && p.Threads[0].Cwd == work
+	var counter byte
+	send := func(p packet) {
+		t.Helper()
+		data, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, frame := range encodeFrames(string(data), counter) {
+			if err := os.WriteFile(addOns, []byte(addOnsText(frame)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			counter = frame[0] & 0x7f
+			time.Sleep(40 * time.Millisecond)
+		}
+	}
+	said := func(th payloadThread, text string) bool {
+		return slices.ContainsFunc(th.Turns, func(turn payloadTurn) bool { return turn.Text == text })
+	}
+	old := func(p payload) payloadThread {
+		if i := slices.IndexFunc(p.Threads, func(th payloadThread) bool { return th.ID == "thread-1" }); i >= 0 {
+			return p.Threads[i]
+		}
+		return payloadThread{}
+	}
+
+	waitFor("Codex ready with its threads and the old thread's history", func(p payload) bool {
+		return p.Codex == "ready" && len(p.Models) == 1 && len(p.Threads) == 1 && p.Threads[0].Cwd == work && said(p.Threads[0], "Mana ticks every two seconds.")
 	})
 	if err := os.WriteFile(hold, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	create, err := json.Marshal(packet{Type: "create", Session: "s1", Seq: 1, At: 1790000100, Text: "Show mana ticks", Cwd: work, Model: "gpt-5.5", Effort: "high", ContextText: "Character: level 12 Night Elf Druid"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, frame := range encodeFrames(string(create), 0) {
-		if err := os.WriteFile(addOns, []byte(addOnsText(frame)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
+	send(packet{Type: "create", Session: "s1", Seq: 1, At: 1790000100, Text: "Show mana ticks", Cwd: work, Model: "gpt-5.5", Effort: "high", ContextText: "Character: level 12 Night Elf Druid"})
 	created := func(th payloadThread) bool { return th.Origin == "s1:1" }
 	first := waitFor("the game's create", func(p payload) bool { return slices.ContainsFunc(p.Threads, created) })
-	if th := first.Threads[slices.IndexFunc(first.Threads, created)]; th.State != "active" || th.Effort != "high" || th.Model != "gpt-5.5" {
+	if th := first.Threads[slices.IndexFunc(first.Threads, created)]; th.State != "active" || th.Effort != "high" || th.Model != "gpt-5.5" || time.Now().Unix()-th.Since > 10 {
 		t.Fatalf("the new thread's first payload doesn't show its running turn: %+v", th)
 	}
 	if err := os.Remove(hold); err != nil {
@@ -194,6 +212,20 @@ func TestSessionBridgesCodexEndToEnd(t *testing.T) {
 			t.Fatalf("Codex was not sent %s:\n%s", want, logged())
 		}
 	}
+
+	if err := os.WriteFile(open, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	send(packet{Type: "reply", Session: "s1", Seq: 2, At: 1790000200, Thread: "thread-1", Text: "And with spirit?"})
+	waitFor("a reply to a thread open in another Codex client", func(p payload) bool { return old(p).Error == openElsewhere })
+	if err := os.Remove(open); err != nil {
+		t.Fatal(err)
+	}
+	send(packet{Type: "reply", Session: "s1", Seq: 3, At: 1790000300, Thread: "thread-1", Text: "And with spirit?"})
+	waitFor("Codex's answer to the reply", func(p payload) bool {
+		th := old(p)
+		return th.Error == "" && said(th, "Mana ticks are on.")
+	})
 
 	cancel()
 	select {

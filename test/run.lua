@@ -369,14 +369,24 @@ wow.payload = confirmed
 T.Sync.Now()
 check("the helper's title takes over", T.Store.Title(T.Store.Find("019a7c2e-0002")) == "Mana between pulls")
 
+local function tip(value)
+    local region = text(value)
+    for _, other in ipairs(wow.texts) do
+        if other._text == value and other:IsVisible() and other._parent._parent == UIParent then
+            region = other
+        end
+    end
+    return region and region._parent._parent == UIParent and region or nil
+end
 local long = row("Mana between pulls")
 long.title.IsTruncated = function() return true end
 long:Fire("OnEnter")
-check("a cut-off title shows in full on hover", GameTooltip._text == "Mana between pulls")
-GameTooltip:SetText("")
+check("a cut-off title shows in full on hover, in the addon's own tooltip", tip("Mana between pulls") ~= nil and GameTooltip._text == "")
+long:Fire("OnLeave")
+check("the tooltip goes when the pointer leaves", tip("Mana between pulls") == nil)
 local whole = row("Which of my quests are close by?")
 whole:Fire("OnEnter")
-check("a title that fits has no tooltip", GameTooltip._text == "")
+check("a title that fits has no tooltip", tip("Which of my quests are close by?") == nil)
 
 T.Alerts.Tooltip(CreateFrame("Button"))
 check("the minimap tooltip says thott.bot chat", GameTooltip._text == "thott.bot chat")

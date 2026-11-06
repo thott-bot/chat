@@ -155,7 +155,12 @@ func agentCommand(path string, args ...string) *exec.Cmd {
 			"claude": filepath.Join("@anthropic-ai", "claude-code", "cli.js"),
 		}
 		if script := scripts[name]; script != "" {
-			entry := filepath.Join(filepath.Dir(path), "node_modules", script)
+			// A global install puts the shim beside node_modules; a local one puts it in node_modules\.bin.
+			modules := filepath.Join(filepath.Dir(path), "node_modules")
+			if strings.EqualFold(filepath.Base(filepath.Dir(path)), ".bin") {
+				modules = filepath.Dir(filepath.Dir(path))
+			}
+			entry := filepath.Join(modules, script)
 			return exec.Command("node.exe", append([]string{entry}, args...)...)
 		}
 	}

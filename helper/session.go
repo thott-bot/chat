@@ -184,11 +184,10 @@ func (s *session) shutdown() {
 
 func (s *session) receive(p packet) {
 	logf("Packet %s #%d (%s) from %s", p.Type, int64(p.Seq), p.Session, p.File)
-	if p.Type == "hello" {
-		s.mu.Lock()
-		s.hello = time.Now()
-		s.mu.Unlock()
-	}
+	// Any packet shows the addon is running. The app can start after the addon's hello, which then reads as old.
+	s.mu.Lock()
+	s.hello = time.Now()
+	s.mu.Unlock()
 	s.queue = append(s.queue, queued{p, time.Now()})
 }
 

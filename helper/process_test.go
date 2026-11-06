@@ -79,6 +79,7 @@ func fakeCodex() {
 	send := func(method string, params any) { out.Encode(map[string]any{"method": method, "params": params}) }
 	threads := []map[string]any{{"id": "thread-1", "name": "Show mana ticks", "cwd": os.Getenv("CODEX_WORK"), "status": map[string]string{"type": "notLoaded"}, "updatedAt": 1790000000}}
 	var held func()
+	experimental := false
 	lines := bufio.NewScanner(os.Stdin)
 	for lines.Scan() {
 		fmt.Fprintln(log, lines.Text())
@@ -91,17 +92,40 @@ func fakeCodex() {
 		if len(m.ID) == 0 {
 			continue
 		}
+		// Codex 0.147 refuses these unless initialize opts into experimentalApi.
+		if gated := m.Method == "thread/turns/list" || m.Method == "thread/resume" && m.Params["excludeTurns"] != nil; gated && !experimental {
+			out.Encode(map[string]any{"id": m.ID, "error": map[string]any{"code": -32600, "message": m.Method + " requires experimentalApi capability"}})
+			continue
+		}
 		var result any
 		switch m.Method {
 		case "initialize":
-			result = map[string]string{"userAgent": "fake-codex/0.160.0"}
+			capabilities, _ := m.Params["capabilities"].(map[string]any)
+			experimental = capabilities["experimentalApi"] == true
+			result = map[string]string{"userAgent": "fake-codex/0.147.0"}
 		case "account/read":
 			result = map[string]any{"account": map[string]string{"type": "apiKey"}, "requiresOpenaiAuth": true}
 		case "model/list":
 			efforts := []map[string]string{{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}}
 			result = map[string]any{"data": []map[string]any{{"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true, "defaultReasoningEffort": "medium", "supportedReasoningEfforts": efforts}}, "nextCursor": nil}
-		case "mcpServerStatus/list", "thread/turns/list":
+		case "mcpServerStatus/list":
 			result = map[string]any{"data": []any{}, "nextCursor": nil}
+		case "thread/turns/list":
+			var turns []any
+			if m.Params["threadId"] == "thread-1" {
+				turns = append(turns, map[string]any{"id": "turn-0", "status": "completed", "startedAt": 1789999900, "completedAt": 1789999960, "items": []any{
+					map[string]string{"type": "userMessage", "id": "item-0"},
+					map[string]string{"type": "agentMessage", "id": "item-00", "text": "Mana ticks every two seconds."},
+				}})
+			}
+			result = map[string]any{"data": turns, "nextCursor": nil}
+		case "thread/resume":
+			if _, err := os.Stat(os.Getenv("CODEX_OPEN")); err == nil {
+				out.Encode(map[string]any{"id": m.ID, "error": map[string]any{"code": -32600, "message": "thread thread-1 already has an active writer"}})
+				continue
+			}
+			threads[len(threads)-1]["status"] = map[string]string{"type": "idle"}
+			result = map[string]any{"thread": threads[len(threads)-1]}
 		case "thread/list":
 			for _, err := os.Stat(os.Getenv("CODEX_HOLD")); err == nil; _, err = os.Stat(os.Getenv("CODEX_HOLD")) {
 				time.Sleep(10 * time.Millisecond)
@@ -116,8 +140,8 @@ func fakeCodex() {
 			threads = append([]map[string]any{thread}, threads...)
 			result = map[string]any{"thread": thread}
 		case "turn/start":
+			out.Encode(map[string]any{"id": m.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1", "status": "inProgress", "items": []any{}, "startedAt": nil}}})
 			turn := map[string]any{"id": "turn-1", "status": "inProgress", "items": []any{}, "startedAt": 1790000100}
-			out.Encode(map[string]any{"id": m.ID, "result": map[string]any{"turn": turn}})
 			thread := m.Params["threadId"]
 			threads[0]["reasoningEffort"] = m.Params["effort"]
 			held = func() {

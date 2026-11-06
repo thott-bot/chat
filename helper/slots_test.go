@@ -165,3 +165,23 @@ func tryPayloadFile(t *testing.T, path string) (payload, error) {
 	}
 	return p, nil
 }
+
+// WoW draws a character the addon's font lacks as an empty box, so the payload leaves those out.
+func TestPayloadLeavesOutCharactersTheFontLacks(t *testing.T) {
+	th := payloadThread{ID: "t1", Title: "Mana 🔥 ticks", Activity: "Reading 📄 notes", Turns: []payloadTurn{
+		{Role: "assistant", Text: "Bye! 👋"},
+		{Role: "assistant", Text: "👍 Done: café, naïve — 50% · “quoted”…\nNext 👨‍👩‍👧 line"},
+		{Role: "activity", Text: "Ran 2 commands", Items: []string{"✅ go test"}},
+	}}
+	var p payload
+	if err := json.Unmarshal(encodePayload(payload{Threads: []payloadThread{th}}, maxPayloadBytes), &p); err != nil {
+		t.Fatal(err)
+	}
+	got := p.Threads[0]
+	want := []string{"Mana ticks", "Reading notes", "Bye! ", "Done: café, naïve — 50% · “quoted”…\nNext line", "go test"}
+	for i, s := range []string{got.Title, got.Activity, got.Turns[0].Text, got.Turns[1].Text, got.Turns[2].Items[0]} {
+		if s != want[i] {
+			t.Fatalf("got %q, want %q", s, want[i])
+		}
+	}
+}

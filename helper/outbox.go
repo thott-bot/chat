@@ -56,6 +56,7 @@ type outbox struct {
 	files      map[string]*addonList
 	dirs       map[string]bool
 	seen       map[packetKey]time.Time
+	scanned    bool
 	watchDir   func(string) error
 	unwatchDir func(string) error
 }
@@ -234,7 +235,7 @@ func (o *outbox) scan(now time.Time) error {
 	}
 	for path := range found {
 		if o.files[path] == nil {
-			o.files[path] = &addonList{}
+			o.files[path] = &addonList{based: o.scanned}
 		}
 		// Recheck known files too, because a filesystem notification can be lost.
 		o.files[path].pending = true
@@ -248,6 +249,7 @@ func (o *outbox) scan(now time.Time) error {
 			}
 		}
 	}
+	o.scanned = true
 	for key, at := range o.seen {
 		if now.Sub(at) > time.Hour {
 			delete(o.seen, key)
@@ -267,12 +269,16 @@ func (o *outbox) read(path string, f *addonList, now time.Time) (packet, bool) {
 		return packet{}, false
 	}
 	frame, ok := parseFrame(text)
-	if !ok {
+	if !f.based {
+		// The frame on disk when the app starts is an old packet's. A file without one, or one that appears later,
+		// has no old packet, so its first frame is new.
+		f.based = true
+		if ok {
+			f.frames.start(frame)
+		}
 		return packet{}, false
 	}
-	if !f.based {
-		f.based = true
-		f.frames.start(frame)
+	if !ok {
 		return packet{}, false
 	}
 	data := f.frames.add(frame)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -120,11 +121,18 @@ func capTurns(threads []payloadThread, limit int) []payloadThread {
 		if len(turns) > limit {
 			turns = turns[len(turns)-limit:]
 		}
+		t.Title, t.Project, t.Activity, t.Error = shown(t.Title), shown(t.Project), shown(t.Activity), shown(t.Error)
+		if t.Approval != nil {
+			a := *t.Approval
+			a.Text, a.Reason = shown(a.Text), shown(a.Reason)
+			t.Approval = &a
+		}
 		t.Turns = make([]payloadTurn, len(turns))
 		for j, turn := range turns {
-			turn.Text = trimText(turn.Text, maxText)
-			if len(turn.Items) > maxDetailItems {
-				turn.Items = turn.Items[:maxDetailItems]
+			turn.Text = trimText(shown(turn.Text), maxText)
+			turn.Items = slices.Clone(turn.Items[:min(len(turn.Items), maxDetailItems)])
+			for k := range turn.Items {
+				turn.Items[k] = shown(turn.Items[k])
 			}
 			t.Turns[j] = turn
 		}

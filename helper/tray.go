@@ -58,12 +58,13 @@ func (a *app) trayReady() {
 		visible(installCodex, v.install)
 		visible(installClaude, v.install)
 		update.SetTitle(updateTitle(v))
-		visible(update, v.update != "")
 		if v.updating == updateReady || v.updating == updateFailed {
 			update.Enable()
 		} else {
 			update.Disable()
 		}
+		// On Windows, SetTitle, Enable and Disable put a hidden item back in the menu, so hide it last.
+		visible(update, v.update != "")
 		check.SetTitle(map[updateCheck]string{checkIdle: "Check for Updates…", checkRunning: "Checking for Updates…", checkUpToDate: "Up to Date"}[v.check])
 		if v.check == checkIdle {
 			check.Enable()

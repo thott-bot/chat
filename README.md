@@ -117,7 +117,7 @@ your AI finishes its current task on its own, as it would if you closed a termin
 <summary><b>What does it cost?</b></summary>
 
 The addon and its app are free and need no account. Your AI runs on your own OpenAI or Anthropic plan, the same as it
-does in a terminal. The thott.bot MCP is free for about 30 questions a month, and
+does in a terminal. The thott.bot MCP is free for about 20 questions a month, and
 [Unlimited](https://thott.bot/plans) has no monthly limit.
 
 </details>

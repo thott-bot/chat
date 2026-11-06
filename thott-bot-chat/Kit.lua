@@ -364,20 +364,55 @@ function Kit.Slider(parent, low, high, step, onChange, live)
     return control
 end
 
+local tip
+
+-- The design system's tooltip (.tb-tip): surface-2, a line edge, space-2 by space-3 padding, at most tip-measure wide.
+local function showTip(owner, value)
+    if not tip then
+        tip = CreateFrame("Frame", nil, UIParent)
+        tip:SetFrameStrata("TOOLTIP")
+        tip:SetClampedToScreen(true)
+        Kit.Fill(tip, "surface-2")
+        for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+            Kit.Hairline(tip, "line", side)
+        end
+        tip.text = Kit.Text(tip, "t-ui", "ink")
+        tip.text:SetJustifyH("LEFT")
+        tip.text:SetWordWrap(true)
+        Kit.Place(tip.text, tip, tokens.space["space-3"], tokens.space["space-2"])
+    end
+    tip.text:SetWidth(0)
+    tip.text:SetText(value)
+    tip.text:SetWidth(math.min(tip.text:GetUnboundedStringWidth(), tokens.size["tip-measure"]))
+    tip:SetSize(tip.text:GetWidth() + tokens.space["space-3"] * 2, Kit.TextHeight(tip.text) + tokens.space["space-2"] * 2)
+    tip.owner = owner
+    -- Like WoW's ANCHOR_CURSOR: the bottom-left corner follows the pointer.
+    local function follow(self)
+        local x, y = GetCursorPosition()
+        local scale = self:GetEffectiveScale()
+        self:ClearAllPoints()
+        self:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x / scale, y / scale)
+    end
+    follow(tip)
+    tip:SetScript("OnUpdate", follow)
+    tip:Show()
+end
+
+local function hideTip(owner)
+    if tip and tip.owner == owner then
+        tip:SetScript("OnUpdate", nil)
+        tip:Hide()
+    end
+end
+
 function Kit.Tip(owner, text)
     owner:HookScript("OnEnter", function(self)
         if text:IsTruncated() then
-            local r, g, b = HIGHLIGHT_FONT_COLOR:GetRGB()
-            GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
-            GameTooltip:SetText(text:GetText(), r, g, b, 1, true)
-            GameTooltip:Show()
+            showTip(self, text:GetText())
         end
     end)
-    owner:HookScript("OnLeave", function(self)
-        if GameTooltip:GetOwner() == self then
-            GameTooltip:Hide()
-        end
-    end)
+    owner:HookScript("OnLeave", hideTip)
+    owner:HookScript("OnHide", hideTip)
 end
 
 function Kit.Label(parent, text)

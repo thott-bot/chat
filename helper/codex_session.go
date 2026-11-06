@@ -84,13 +84,10 @@ func (s *session) reply(p packet) {
 		err := s.client.call("thread/resume", map[string]any{"threadId": p.Thread, "excludeTurns": true}, &r)
 		s.mu.Lock()
 		s.dirty = true
-		if err != nil {
-
-			if t != nil {
-				t.err = openElsewhere
-			}
-		} else {
+		if err == nil {
 			s.upsert(r.Thread)
+		} else if t != nil {
+			t.err = resumeError(err)
 		}
 		s.mu.Unlock()
 		if err != nil {
@@ -102,6 +99,14 @@ func (s *session) reply(p packet) {
 	s.startTurn(p.Thread, p)
 }
 
+// Codex 0.147 and later refuse a second client with "already has an active writer".
+func resumeError(err error) string {
+	if strings.Contains(err.Error(), "active writer") {
+		return openElsewhere
+	}
+	return oneLine("Codex couldn't open the conversation: " + err.Error())
+}
+
 func (s *session) startTurn(id string, p packet) {
 	input := []map[string]string{{"type": "text", "text": prompt(p)}}
 	params := map[string]any{"threadId": id, "input": input}
@@ -111,6 +116,7 @@ func (s *session) startTurn(id string, p packet) {
 	var r struct {
 		Turn cxTurn `json:"turn"`
 	}
+	sent := time.Now().Unix()
 	err := s.client.call("turn/start", params, &r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -129,8 +135,9 @@ func (s *session) startTurn(id string, p packet) {
 	}
 	t.err = ""
 	if r.Turn.ID != "" && (t.live == nil || t.live.ID != r.Turn.ID) {
-		t.activeTurn, t.since = r.Turn.ID, r.Turn.StartedAt
-		t.live = &cxTurn{ID: r.Turn.ID, Status: r.Turn.Status, StartedAt: r.Turn.StartedAt}
+		// Codex 0.147 answers with no startedAt; turn/started brings Codex's own time later.
+		t.activeTurn, t.since = r.Turn.ID, cmp.Or(r.Turn.StartedAt, sent)
+		t.live = &cxTurn{ID: r.Turn.ID, Status: r.Turn.Status, StartedAt: t.since}
 	}
 	if p.Effort != "" {
 		t.info.ReasoningEffort = p.Effort
@@ -247,7 +254,7 @@ func (s *session) superviseCodex(now time.Time) {
 	if err == nil {
 		params := map[string]any{
 			"clientInfo":   map[string]string{"name": "thott_bot_chat", "title": "thott.bot chat", "version": version},
-			"capabilities": map[string]any{"optOutNotificationMethods": quietMethods},
+			"capabilities": map[string]any{"experimentalApi": true, "optOutNotificationMethods": quietMethods},
 		}
 		if err = c.call("initialize", params, nil); err == nil {
 			err = c.notify("initialized")

@@ -26,23 +26,29 @@ func main() {
 	if err := section(&out, "Go standard library", filepath.Join(strings.TrimSpace(string(goroot)), "LICENSE")); err != nil {
 		fail(err)
 	}
-	list, err := goCommand("list", "-m", "-json", "all")
+	// The modules whose packages the app is built from, not every module in the build graph.
+	list, err := goCommand("list", "-deps", "-json", "./helper")
 	if err != nil {
 		fail(err)
 	}
+	seen := map[string]bool{}
 	for dec := json.NewDecoder(bytes.NewReader(list)); ; {
-		var m struct {
-			Path, Version, Dir string
-			Main               bool
+		var p struct {
+			Module *struct {
+				Path, Version, Dir string
+				Main               bool
+			}
 		}
-		if err := dec.Decode(&m); err == io.EOF {
+		if err := dec.Decode(&p); err == io.EOF {
 			break
 		} else if err != nil {
 			fail(err)
 		}
-		if m.Main {
+		m := p.Module
+		if m == nil || m.Main || seen[m.Path] {
 			continue
 		}
+		seen[m.Path] = true
 		if m.Dir == "" {
 			fail(fmt.Errorf("%s %s is not in the module cache: run go mod download", m.Path, m.Version))
 		}
