@@ -126,6 +126,7 @@ var (
 	procGlobalLock       = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
 	procGlobalFree       = kernel32.NewProc("GlobalFree")
+	procRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
 )
 
 func copyToClipboard(text string) error {
@@ -152,8 +153,7 @@ func copyToClipboard(text string) error {
 		procGlobalFree.Call(hMem)
 		return e
 	}
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(utf16))
-	copy(dst, utf16)
+	procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&utf16[0])), bytesLen)
 	procGlobalUnlock.Call(hMem)
 	if r, _, e := procSetClipboardData.Call(cfUnicodeText, hMem); r == 0 {
 		procGlobalFree.Call(hMem)
