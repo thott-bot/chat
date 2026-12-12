@@ -12,41 +12,16 @@ local function plain(value)
     return value
 end
 
-local function list(items, describe)
-    local out = {}
-    for _, item in ipairs(items) do
-        table.insert(out, describe(item))
+local function unitFullName(unit)
+    local name, surname = UnitName(unit)
+    name, surname = plain(name), plain(surname)
+    if not name or name == "" then
+        return nil
     end
-    return table.concat(out, ", ")
-end
-
-local function money(copper)
-    return string.format("%dg %ds %dc", math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100)
-end
-
-local function character()
-    local xp, max = plain(UnitXP("player")), plain(UnitXPMax("player"))
-    local progress = xp and max and string.format(" · XP %s / %s, rested %s", tostring(xp), tostring(max), tostring(GetXPExhaustion() or 0)) or ""
-    return {
-        string.format("Character: level %d %s %s, %s%s · %s", UnitLevel("player"), UnitRace("player"), UnitClass("player"),
-            UnitFactionGroup("player"), progress, money(GetMoney())),
-    }
-end
-
-local function location()
-    local map = C_Map.GetBestMapForUnit("player")
-    local position = map and C_Map.GetPlayerMapPosition(map, "player")
-    local zone, sub = GetZoneText(), GetSubZoneText()
-    local _, kind, _, difficulty = GetInstanceInfo()
-    local line = "Location: " .. ((sub ~= "" and sub ~= zone) and (sub .. ", " .. zone) or zone)
-    if position then
-        local x, y = position:GetXY()
-        line = line .. string.format(" %.1f, %.1f", x * 100, y * 100)
+    if type(surname) == "string" and surname ~= "" then
+        return name .. " " .. surname
     end
-    if kind ~= "none" then
-        line = line .. " · " .. kind .. (difficulty ~= "" and (", " .. difficulty) or "")
-    end
-    return { line .. (IsResting() and " · resting" or "") }
+    return name
 end
 
 local function target()
@@ -55,7 +30,7 @@ local function target()
     end
     local kind, _, _, _, _, npc = strsplit("-", plain(UnitGUID("target")) or "")
     local who = (kind == "Creature" or kind == "Vehicle") and (" (npc:" .. npc .. ")") or (kind == "Player" and " (player)" or "")
-    local name, level, class = plain(UnitName("target")), plain(UnitLevel("target")), plain(UnitClassification("target"))
+    local name, level, class = unitFullName("target"), plain(UnitLevel("target")), plain(UnitClassification("target"))
     if not name and who == "" then
         return nil
     end
@@ -65,118 +40,10 @@ local function target()
     }
 end
 
-local function quests()
-    local lines = {}
-    for index = 1, C_QuestLog.GetNumQuestLogEntries() do
-        local info = C_QuestLog.GetInfo(index)
-        if info and not info.isHeader and not info.isHidden then
-            local objectives = list(C_QuestLog.GetQuestObjectives(info.questID) or {}, function(objective)
-                return string.format("%d/%d %s", objective.numFulfilled, objective.numRequired, ((objective.text or ""):gsub("^%d+/%d+%s*", "")))
-            end)
-            table.insert(lines, string.format("  %s (quest:%d) level %d%s%s", info.title, info.questID, info.level,
-                C_QuestLog.IsComplete(info.questID) and " · ready to turn in" or "", objectives ~= "" and (" · " .. objectives) or ""))
-        end
-    end
-    table.insert(lines, 1, string.format("Quests (%d):", #lines))
-    return lines
-end
-
-local function gear()
-    local equipped = {}
-    for slot = 1, 19 do
-        local id = GetInventoryItemID("player", slot)
-        if id then
-            table.insert(equipped, "item:" .. id)
-        end
-    end
-    return { "Equipped: " .. table.concat(equipped, ", ") }
-end
-
-local function bags()
-    local items, counts = {}, {}
-    for bag = 0, NUM_BAG_SLOTS do
-        for slot = 1, C_Container.GetContainerNumSlots(bag) do
-            local info = C_Container.GetContainerItemInfo(bag, slot)
-            if info then
-                if not counts[info.itemID] then
-                    table.insert(items, info.itemID)
-                end
-                counts[info.itemID] = (counts[info.itemID] or 0) + info.stackCount
-            end
-        end
-    end
-    return { "Bags: " .. list(items, function(id) return "item:" .. id .. (counts[id] > 1 and (" ×" .. counts[id]) or "") end) }
-end
-
-local function talents()
-    local configID = C_SpecializationInfo.GetCombatConfigIDForSpecGroup(C_SpecializationInfo.GetActiveSpecGroup())
-    local config = configID and C_Traits.GetConfigInfo(configID)
-    local spells = {}
-    for _, treeID in ipairs(config and config.treeIDs or {}) do
-        for _, nodeID in ipairs(C_Traits.GetTreeNodes(treeID)) do
-            local node = C_Traits.GetNodeInfo(configID, nodeID)
-            if node.activeRank > 0 and node.activeEntry then
-                local entry = C_Traits.GetEntryInfo(configID, node.activeEntry.entryID)
-                local definition = entry.definitionID and C_Traits.GetDefinitionInfo(entry.definitionID)
-                if definition and definition.spellID then
-                    table.insert(spells, string.format("%s (Rank %d)", C_Spell.GetSpellName(definition.spellID) or ("spell " .. definition.spellID), node.activeRank))
-                end
-            end
-        end
-    end
-    return { "Talents: " .. table.concat(spells, ", ") }
-end
-
-local function skills()
-    local lines = {}
-    for index = 1, C_SkillInfo.GetNumSkillLines() do
-        local skill = C_SkillInfo.GetSkillLineInfo(index)
-        if skill and not skill.isHeader then
-            table.insert(lines, string.format("%s %d/%d", skill.name, skill.rank, skill.maxRank))
-        end
-    end
-    return { "Skills: " .. table.concat(lines, ", ") }
-end
-
-local function spells()
-    local names, ranks = {}, {}
-    for line = 1, C_SpellBook.GetNumSpellBookSkillLines() do
-        local info = C_SpellBook.GetSpellBookSkillLineInfo(line)
-        if not info.shouldHide then
-            for slot = info.itemIndexOffset + 1, info.itemIndexOffset + info.numSpellBookItems do
-                local item = C_SpellBook.GetSpellBookItemInfo(slot, Enum.SpellBookSpellBank.Player)
-                if item.spellID and item.itemType == Enum.SpellBookItemType.Spell and not item.isOffSpec then
-                    local rank = tonumber((item.subName or ""):match("(%d+)")) or 0
-                    if not ranks[item.name] then
-                        table.insert(names, item.name)
-                    end
-                    if rank >= (ranks[item.name] or 0) then
-                        ranks[item.name] = rank
-                    end
-                end
-            end
-        end
-    end
-    return { "Spells known: " .. list(names, function(name)
-        return ranks[name] > 0 and string.format("%s (Rank %d)", name, ranks[name]) or name
-    end) }
-end
-
-local function reputation()
-    local factions = {}
-    for index = 1, C_Reputation.GetNumFactions() do
-        local faction = C_Reputation.GetFactionDataByIndex(index)
-        if faction and (not faction.isHeader or faction.isHeaderWithRep) then
-            table.insert(factions, string.format("%s (faction:%d) %d", faction.name, faction.factionID, faction.currentStanding))
-        end
-    end
-    return { "Reputation: " .. table.concat(factions, ", ") }
-end
-
-local function buffs()
+local function auras(filter)
     local names = {}
     for index = 1, 40 do
-        local aura = C_UnitAuras.GetAuraDataByIndex("player", index, "HELPFUL")
+        local aura = C_UnitAuras.GetAuraDataByIndex("player", index, filter)
         if not aura then
             break
         end
@@ -185,22 +52,140 @@ local function buffs()
             table.insert(names, name)
         end
     end
-    return { "Buffs: " .. table.concat(names, ", ") }
+    return names
+end
+
+local function buffs()
+    local lines = {}
+    local helpful = auras("HELPFUL")
+    if #helpful > 0 then
+        table.insert(lines, "Buffs: " .. table.concat(helpful, ", "))
+    end
+    local harmful = auras("HARMFUL")
+    if #harmful > 0 then
+        table.insert(lines, "Debuffs: " .. table.concat(harmful, ", "))
+    end
+    return #lines > 0 and lines or nil
+end
+
+local function linkToken(link)
+    if type(link) ~= "string" then
+        return nil
+    end
+    local kind, id, name = link:match("|H(%a+):(%d+)[^|]*|h%[([^%]]+)%]|h")
+    if kind and id and name then
+        return string.format("%s (%s:%s)", name, kind, id)
+    end
+    return nil
+end
+
+local function openWindow()
+    local lines = {}
+    if QuestFrame and QuestFrame:IsShown() then
+        local title = GetTitleText and GetTitleText() or ""
+        local qid = GetQuestID and GetQuestID() or 0
+        local choices = {}
+        for i = 1, (GetNumQuestChoices and GetNumQuestChoices() or 0) do
+            local token = linkToken(GetQuestItemLink and GetQuestItemLink("choice", i))
+            if token then
+                table.insert(choices, token)
+            end
+        end
+        local line = "Open quest: " .. (title ~= "" and title or "Quest") .. (qid > 0 and (" (quest:" .. qid .. ")") or "")
+        if #choices > 0 then
+            line = line .. " · reward choices: " .. table.concat(choices, ", ")
+        end
+        table.insert(lines, line)
+    end
+    if LootFrame and LootFrame:IsShown() and GetNumLootItems then
+        local items = {}
+        for i = 1, GetNumLootItems() do
+            local token = linkToken(GetLootSlotLink and GetLootSlotLink(i))
+            if token then
+                table.insert(items, token)
+            end
+        end
+        if #items > 0 then
+            table.insert(lines, "Loot window: " .. table.concat(items, ", "))
+        end
+    end
+    if MerchantFrame and MerchantFrame:IsShown() and GetMerchantNumItems then
+        local items = {}
+        local count = math.min(GetMerchantNumItems(), 20)
+        for i = 1, count do
+            local token = linkToken(GetMerchantItemLink and GetMerchantItemLink(i))
+            if token then
+                table.insert(items, token)
+            end
+        end
+        if #items > 0 then
+            table.insert(lines, "Vendor: " .. table.concat(items, ", "))
+        end
+    end
+    if ClassTrainerFrame and ClassTrainerFrame:IsShown() and GetNumTrainerServices then
+        local services = {}
+        for i = 1, math.min(GetNumTrainerServices(), 20) do
+            local name, sub, status = GetTrainerServiceInfo(i)
+            if name and status == "available" then
+                table.insert(services, sub and sub ~= "" and (name .. " (" .. sub .. ")") or name)
+            end
+        end
+        if #services > 0 then
+            table.insert(lines, "Trainer available: " .. table.concat(services, ", "))
+        end
+    end
+    return #lines > 0 and lines or nil
+end
+
+local function luaErrors()
+    local list = {}
+    local raw = (BugGrabber and BugGrabber.GetSessionErrors and BugGrabber:GetSessionErrors())
+        or (ScriptErrorsFrame and ScriptErrorsFrame.messages)
+    if type(raw) ~= "table" or #raw == 0 then
+        return nil
+    end
+    local start = math.max(1, #raw - 2)
+    for i = start, #raw do
+        local entry = raw[i]
+        local msg = type(entry) == "table" and (entry.message or entry[1]) or tostring(entry)
+        if msg and msg ~= "" then
+            table.insert(list, "  " .. msg:gsub("%s+", " "):sub(1, 300))
+        end
+    end
+    if #list == 0 then
+        return nil
+    end
+    table.insert(list, 1, string.format("Recent Lua errors (%d):", #list))
+    return list
 end
 
 Context.parts = {
-    { key = "character", label = "Character", lines = character },
-    { key = "location", label = "Location", lines = location },
-    { key = "quests", label = "Quest log", lines = quests },
-    { key = "gear", label = "Gear", lines = gear },
-    { key = "bags", label = "Bags", lines = bags },
-    { key = "talents", label = "Talents", lines = talents },
-    { key = "skills", label = "Skills", lines = skills },
-    { key = "spells", label = "Spells known", lines = spells },
-    { key = "target", label = "Target", lines = target },
-    { key = "reputation", label = "Reputation", lines = reputation },
-    { key = "buffs", label = "Buffs", lines = buffs },
+    { key = "target", label = "Target", desc = "Current target's name, level and type", lines = target },
+    { key = "window", label = "Game Windows", desc = "Open quest, loot, vendor or trainer", lines = openWindow },
+    { key = "buffs", label = "Buffs and Debuffs", desc = "Active effects on your character", lines = buffs },
+    { key = "errors", label = "Lua Errors", desc = "Recent UI and addon errors", lines = luaErrors },
 }
+
+local function playerLine()
+    local name = unitFullName("player")
+    if not name or name == "" then
+        return nil
+    end
+    local level = plain(UnitLevel and UnitLevel("player"))
+    local race = plain(UnitRace and UnitRace("player"))
+    local class = plain(UnitClass and UnitClass("player"))
+    local details = {}
+    if level and level > 0 then
+        table.insert(details, "Level " .. level)
+    end
+    if race and race ~= "" then
+        table.insert(details, race)
+    end
+    if class and class ~= "" then
+        table.insert(details, class)
+    end
+    return #details > 0 and string.format("Character: %s (%s)", name, table.concat(details, " ")) or ("Character: " .. name)
+end
 
 function Context.Text()
     if not T.settings.extras then
@@ -209,38 +194,40 @@ function Context.Text()
     local version, build = GetBuildInfo()
     local lines = { string.format("Game: WoW Forever %s.%s%s", version, build,
         C_GameRules.IsHardcoreActive() and " · hardcore" or "") }
+    local who = playerLine()
+    if who then
+        table.insert(lines, who)
+    end
     local header = #lines
+    local anyEnabled = false
     for _, part in ipairs(Context.parts) do
         if T.settings.context[part.key] then
+            anyEnabled = true
             local ok, partLines = pcall(part.lines)
             for _, line in ipairs(ok and partLines or {}) do
                 table.insert(lines, line)
             end
         end
     end
-    return #lines > header and table.concat(lines, "\n") or nil
+    return ((anyEnabled and who ~= nil) or #lines > header) and table.concat(lines, "\n") or nil
 end
 
 function Context.Summary()
     if not T.settings.extras then
-        return "Sending only your message"
+        return "Game Details Off"
     end
     local enabled = T.settings.context
-    local parts = {}
-    if enabled.character then
-        table.insert(parts, "Level " .. UnitLevel("player") .. " " .. UnitClass("player"))
-    end
-    if enabled.location then
-        local sub = GetSubZoneText()
-        table.insert(parts, sub ~= "" and sub or GetZoneText())
-    end
-    if #parts == 0 then
-        for _, part in ipairs(Context.parts) do
-            if enabled[part.key] then
-                return part.label
-            end
+    local labels = {}
+    for _, part in ipairs(Context.parts) do
+        if enabled[part.key] then
+            table.insert(labels, part.label)
         end
-        return "Not sending your character"
     end
-    return table.concat(parts, " · ")
+    if #labels == 0 then
+        return "Game Details"
+    end
+    if #labels <= 2 then
+        return table.concat(labels, " · ")
+    end
+    return #labels .. " Game Details"
 end

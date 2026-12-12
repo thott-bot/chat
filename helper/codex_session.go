@@ -110,6 +110,9 @@ func resumeError(err error) string {
 func (s *session) startTurn(id string, p packet) {
 	input := []map[string]string{{"type": "text", "text": prompt(p)}}
 	params := map[string]any{"threadId": id, "input": input}
+	if p.Model != "" && !strings.HasPrefix(p.Model, claudePrefix) && !strings.HasPrefix(p.Model, acpPrefix) {
+		params["model"] = p.Model
+	}
 	if p.Effort != "" {
 		params["effort"] = p.Effort
 	}
@@ -165,7 +168,11 @@ func (s *session) answer(p packet, allow bool) {
 	}
 	decision := "decline"
 	if allow {
-		decision = "accept"
+		if p.Always {
+			decision = "acceptForSession"
+		} else {
+			decision = "accept"
+		}
 	}
 	if err := a.client.respond(a.rpcID, map[string]string{"decision": decision}); err != nil {
 		logf("Couldn't answer approval %s: %v", a.id, err)
@@ -186,8 +193,24 @@ func (s *session) stopTurn(p packet) {
 			Data []cxTurn `json:"data"`
 		}
 		params := map[string]any{"threadId": p.Thread, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}
-		if s.client.call("thread/turns/list", params, &r) == nil && len(r.Data) == 1 && r.Data[0].Status == "inProgress" {
-			turn = r.Data[0].ID
+		if s.client.call("thread/turns/list", params, &r) == nil {
+			if len(r.Data) == 1 && r.Data[0].Status == "inProgress" {
+				turn = r.Data[0].ID
+			}
+		} else {
+			var fallback struct {
+				Thread struct {
+					Turns []cxTurn `json:"turns"`
+				} `json:"thread"`
+			}
+			if s.client.call("thread/read", map[string]any{"threadId": p.Thread, "includeTurns": true}, &fallback) == nil {
+				for i := len(fallback.Thread.Turns) - 1; i >= 0; i-- {
+					if fallback.Thread.Turns[i].Status == "inProgress" {
+						turn = fallback.Thread.Turns[i].ID
+						break
+					}
+				}
+			}
 		}
 	}
 	if turn == "" {
@@ -526,6 +549,7 @@ func (s *session) notify(method string, params json.RawMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dirty = true
+	s.poke()
 	switch method {
 	case "thread/started":
 		s.upsert(n.Thread)
@@ -588,6 +612,7 @@ func (s *session) notify(method string, params json.RawMessage) {
 	case "item/completed":
 		t.addLive(n.TurnID, n.Item)
 		delete(t.fileChanges, n.Item.ID)
+		t.activity = ""
 	case "thread/tokenUsage/updated":
 		if w := n.TokenUsage.ModelContextWindow; w != nil {
 			left := contextLeft(n.TokenUsage.Last.TotalTokens, *w)
@@ -624,5 +649,6 @@ func (s *session) request(c *codexClient, id json.RawMessage, method string, par
 	s.approvals = append(s.approvals, a)
 	s.dirty = true
 	s.mu.Unlock()
+	s.poke()
 	logf("Codex asks the player to approve %s in thread %s", a.id, a.thread)
 }

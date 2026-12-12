@@ -16,16 +16,16 @@ local PROBLEMS = {
     unreadable = { "Restart WoW to finish setup." },
     unencodable = { "That message couldn't be sent. Try rewording it." },
     oversized = { "That message is too long to send from the game." },
-    unready = { "The thott.bot chat app hasn't shared your projects and models yet. Try again in a moment." },
-    DISABLED = { "thott.bot chat's update channels are turned off in the AddOns list. Turn the thott.bot chat group back on.", "Reload" },
+    unready = { "The thott.bot app hasn't shared your projects and models yet. Try again in a moment." },
+    DISABLED = { "thott.bot's update channels are turned off in the AddOns list. Turn the thott.bot group back on.", "Reload" },
 }
 local AWAY = {
-    offline = { "Connect your AI", "Start the thott.bot chat app on this computer. The app connects to the Codex CLI or the Claude Code CLI.", true },
-    restart = { "Restart WoW", "The thott.bot chat app updates the addon when WoW closes.", false, true },
+    offline = { "Start the thott.bot App", "Open the thott.bot app on this computer to chat with your AI in game. Works with the Codex CLI, the Claude Code CLI and other supported CLIs.", true },
+    restart = { "Restart WoW Forever", "Quit WoW Forever completely and reopen it to finish setting up the thott.bot addon. A /reload isn't enough.", false, true },
 }
 
 local frame, bar, side, well, composer, transcript, list, first, notice, glance, rename
-local settingsMenu, partsMenu, picker, preview
+local settingsMenu, partsMenu, picker, preview, copyBox
 local selected, screen, folding = nil, "thread", false
 
 local function layout()
@@ -44,21 +44,24 @@ local function title()
     if not online() or layout().mini then
         return "thott.bot"
     elseif screen == "new" then
-        return "New conversation"
+        return "New Conversation"
     end
     local thread = current()
     return thread and Store.Title(thread) or "thott.bot"
 end
 
-local function about(thread)
-    local label = thread.model
-    for _, model in ipairs(Store.models) do
-        if model.id == thread.model then
-            label = model.label
-        end
+local function effortTitle(effort)
+    if not effort or effort == "" then
+        return ""
     end
+    return effort == "xhigh" and "Extra High" or (effort:gsub("^%l", string.upper))
+end
+
+local function about(thread)
+    local tc = Actions.ThreadChoice(thread)
+    local label = tc.model and tc.model.label or tc.modelID or thread.model
     local parts = {}
-    for _, part in ipairs({ label or "", thread.effort or "", thread.contextLeft and thread.contextLeft .. "% context left" or "" }) do
+    for _, part in ipairs({ label or "", effortTitle(tc.effort), thread.contextLeft and thread.contextLeft .. "% ctx" or "" }) do
         if part ~= "" then
             table.insert(parts, Format.Escape(part))
         end
@@ -72,6 +75,10 @@ local function applyScale()
 end
 
 local function applyOpacity()
+    if frame and frame.fill then
+        -- Hide the opaque seam-sealer backing whenever opacity < 100% so translucency stays accurate.
+        frame.fill:SetShown(T.settings.opacity >= 0.999)
+    end
     for _, region in ipairs({ bar, composer, well, side, glance }) do
         region.fill:SetAlpha(T.settings.opacity)
     end
@@ -228,11 +235,22 @@ function Window.Refresh()
     if rename:IsShown() and (mini or rename.id ~= Window.Current()) then
         finishRename(true)
     end
-    bar.title:SetFontObject(Kit.Font(mini and "t-label" or "t-title"))
-    bar.title:SetText(Format.Escape(title()))
-    bar.mark:SetShown(mini)
-    bar.spinner:SetShown(not mini and thread ~= nil and Store.Rank(thread) == 1)
-    local before = mini and bar.mark or bar.spinner:IsShown() and bar.spinner or nil
+    local headingTitle = title()
+    local branded = mini or not live or headingTitle == "thott.bot"
+    bar.side:SetShown(not mini and live)
+    bar.heading:ClearAllPoints()
+    if mini or not live then
+        bar.heading:SetPoint("TOPLEFT", Kit.space["space-3"], 0)
+        bar.heading:SetPoint("BOTTOMLEFT", Kit.space["space-3"], 0)
+    else
+        bar.heading:SetPoint("TOPLEFT", bar.side, "TOPRIGHT", Kit.space["space-2"], 0)
+        bar.heading:SetPoint("BOTTOMLEFT", bar.side, "BOTTOMRIGHT", Kit.space["space-2"], 0)
+    end
+    bar.title:SetFontObject(Kit.Font("t-title"))
+    bar.title:SetText(Format.Escape(headingTitle))
+    bar.mark:SetShown(branded)
+    bar.spinner:SetShown(not mini and not branded and thread ~= nil and Store.Rank(thread) == 1)
+    local before = branded and bar.mark or bar.spinner:IsShown() and bar.spinner or nil
     if before then
         bar.title:SetPoint("LEFT", before, "RIGHT", Kit.space["space-2"], 0)
     else
@@ -248,6 +266,8 @@ function Window.Refresh()
     local room
     if mini then
         room = bar:GetWidth() - 2 * Kit.size.control - Kit.space["space-1"] - Kit.space["space-3"] - Kit.space["space-2"]
+    elseif not live then
+        room = bar:GetWidth() - 3 * Kit.size.control - bar.divider:GetWidth() - 2 * Kit.space["space-1"] - Kit.space["space-3"] - Kit.space["space-2"]
     else
         room = bar:GetWidth() - 5 * Kit.size.control - bar.divider:GetWidth() - 2 * Kit.space["space-1"] - 2 * Kit.space["space-2"] - badge
     end
@@ -286,12 +306,23 @@ function Window.Refresh()
         for _, part in ipairs(T.Context.parts) do
             enabled = enabled or T.settings.context[part.key]
         end
+        local choiceLabel
+        if pick and pick.model then
+            local parts = { pick.model.label }
+            if pick.effort and pick.effort ~= "" then
+                table.insert(parts, effortTitle(pick.effort))
+            end
+            if pick.project and pick.project.label and pick.project.label ~= "" then
+                table.insert(parts, pick.project.label)
+            end
+            choiceLabel = Format.Escape(table.concat(parts, " · "))
+        end
         composer:Set({
             placeholder = screen == "new" and "Ask anything" or thread.state == "error" and "Reply to try again" or "Reply",
             disabled = thread ~= nil and thread.state == "queued",
             context = T.Context.Summary(),
             contextOn = enabled and T.settings.extras,
-            choice = pick and pick.model and Format.Escape(string.format("%s · %s · %s", pick.model.label, pick.effort or "", pick.project and pick.project.label or "")) or nil,
+            choice = choiceLabel,
             about = thread and about(thread) or nil,
         })
     end
@@ -315,6 +346,9 @@ end
 
 function Window.Select(id)
     selected, screen = id, "thread"
+    if picker and picker:IsShown() then
+        picker:Hide()
+    end
     Window.Refresh()
 end
 
@@ -377,6 +411,9 @@ local function buildBar()
     bar.gear:SetPoint("RIGHT", bar.divider, "LEFT")
     bar.new = Kit.Tool(bar, "plus", function()
         screen = "new"
+        if picker and picker:IsShown() then
+            picker:Hide()
+        end
         Window.Refresh()
         composer:Focus()
     end)
@@ -435,7 +472,7 @@ local function buildFirst()
     first.heading:SetPoint("BOTTOM", first.body, "TOP", 0, Kit.space["space-3"])
     first.warning = Kit.Glyph(first, "warning", "agent-needs")
     first.warning:SetPoint("RIGHT", first.heading, "LEFT", -Kit.space["space-2"], 0)
-    first.retry = Kit.Key(first, "Try again")
+    first.retry = Kit.Key(first, "Try Again")
     first.retry:SetPoint("TOP", first.body, "BOTTOM", 0, -Kit.space["space-3"])
     first.retry:SetScript("OnClick", T.Sync.Now)
 end
@@ -504,6 +541,8 @@ function Window.Init()
     frame:SetResizable(true)
     frame:SetResizeBounds(MIN[1], MIN[2], MAX[1], MAX[2])
     frame:EnableMouse(true)
+    -- Opaque backing behind the 1px border prevents sub-pixel transparent seams on 4K/Retina displays at 100% opacity.
+    frame.fill = Kit.Fill(frame, "edge")
     Kit.Edge(frame)
     table.insert(UISpecialFrames, "thott_bot_chat_window")
 
@@ -561,16 +600,20 @@ function Window.Init()
     transcript = T.Transcript.Build(well, {
         refresh = Window.Refresh,
         resend = function(seq) Actions.Resend(current(), seq) end,
-        answer = function(allow) Actions.Answer(current(), allow) end,
+        answer = function(allow, always, choice) Actions.Answer(current(), allow, always, choice) end,
         stop = function() Actions.Stop(current()) end,
+        copy = function(raw)
+            return Actions.Copy(raw, function() copyBox:Open(raw) end)
+        end,
     })
     transcript:SetAllPoints()
     buildFirst()
     buildNotice()
     settingsMenu = Popovers.Settings(bar.gear, { scale = applyScale, opacity = applyOpacity })
     partsMenu = Popovers.Parts(composer.context, { refresh = Window.Refresh, preview = function() preview:Open() end })
-    picker = Popovers.Picker(composer.choice)
+    picker = Popovers.Picker(composer, function() return screen == "thread" and current() or nil end)
     preview = Popovers.Preview(frame, well)
+    copyBox = Popovers.Copy(frame)
     buildGrip()
 
     frame:SetScript("OnSizeChanged", function()
@@ -583,6 +626,7 @@ function Window.Init()
         settingsMenu:Hide()
         partsMenu:Hide()
         picker:Hide()
+        copyBox:Hide()
         T.Alerts.Refresh()
     end)
     frame:Hide()
@@ -616,7 +660,7 @@ function Window.Init()
             transcript:Tick(now)
         end
         if side:IsShown() then
-            list:Render(Window.Current(), now)
+            list:Tick(now)
         end
     end)
 end

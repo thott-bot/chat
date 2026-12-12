@@ -19,13 +19,13 @@ import (
 )
 
 const (
-	repoURL   = "https://github.com/thott-bot/chat"
+	repoURL   = "https://github.com/thott-bot/addon"
 	codexURL  = "https://learn.chatgpt.com/docs/codex/cli"
 	claudeURL = "https://code.claude.com/docs/en/setup"
 	tagPrefix = "v"
 )
 
-var latestAPI = "https://api.github.com/repos/thott-bot/chat/releases/latest"
+var latestAPI = "https://api.github.com/repos/thott-bot/addon/releases/latest"
 
 var errDigest = errors.New("the download does not match the SHA-256 digest that GitHub lists for it")
 
@@ -134,7 +134,7 @@ func downloadUpdate(ctx context.Context, r *release) (staged, stage string, err 
 	}
 	dir, err := os.MkdirTemp(filepath.Dir(app), stagePrefix+"*")
 	if err != nil {
-		return "", "", fmt.Errorf("thott.bot chat can't write to its folder: %w", err)
+		return "", "", fmt.Errorf("thott.bot can't write to its folder: %w", err)
 	}
 	defer func() {
 		if err != nil {
@@ -257,10 +257,10 @@ func (a *app) checkForUpdate(asked bool) {
 	a.mu.Lock()
 	if err != nil {
 		a.updateStage = updateFailed
-		logf("Couldn't download thott.bot chat %s: %v. Download it from %s", r.version, err, r.page)
+		logf("Couldn't download thott.bot %s: %v. Download it from %s", r.version, err, r.page)
 	} else {
 		a.updateStage, a.staged, a.stageDir = updateReady, staged, stage
-		logf("thott.bot chat %s is ready to install", r.version)
+		logf("thott.bot %s is ready to install", r.version)
 	}
 	a.mu.Unlock()
 	a.publish()
@@ -299,14 +299,14 @@ func (a *app) installUpdate(relaunch bool) {
 	}
 	if err != nil {
 		os.RemoveAll(stage)
-		logf("Couldn't install thott.bot chat %s: %v. thott.bot chat %s is still installed. Download the update from %s", ver, err, version, page)
+		logf("Couldn't install thott.bot %s: %v. thott.bot %s is still installed. Download the update from %s", ver, err, version, page)
 		a.mu.Lock()
 		a.updateStage, a.staged, a.stageDir = updateFailed, "", ""
 		a.mu.Unlock()
 		a.publish()
 		return
 	}
-	logf("Installed thott.bot chat %s", ver)
+	logf("Installed thott.bot %s", ver)
 	a.mu.Lock()
 	a.updateVer, a.updateStage, a.staged, a.stageDir = "", updateNone, "", ""
 	if err := os.RemoveAll(stage); err != nil {
@@ -318,13 +318,13 @@ func (a *app) installUpdate(relaunch bool) {
 		return
 	}
 	if err := launchApp(appExe(app)); err != nil {
-		logf("Couldn't open thott.bot chat %s: %v. Quit thott.bot chat and open it again", ver, err)
+		logf("Couldn't open thott.bot %s: %v. Quit thott.bot and open it again", ver, err)
 		a.mu.Lock()
-		a.problem = "Quit thott.bot chat and open it again to finish the update."
+		a.problem = "Quit thott.bot and open it again to finish the update."
 		a.mu.Unlock()
 		a.publish()
 		return
 	}
-	logf("Opening thott.bot chat %s", ver)
+	logf("Opening thott.bot %s", ver)
 	a.exit()
 }

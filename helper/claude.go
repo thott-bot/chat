@@ -58,7 +58,10 @@ type claudeRun struct {
 
 type claudeApproval struct {
 	id, kind, text, reason string
+	toolName, question     string
+	options                []string
 	input                  json.RawMessage
+	suggestions            json.RawMessage
 }
 
 type claudeToolUse struct {
@@ -85,14 +88,25 @@ type claudeInput struct {
 type claudeMessage struct {
 	Type            string  `json:"type"`
 	Subtype         string  `json:"subtype"`
+	Status          string  `json:"status"`
+	Summary         string  `json:"summary"`
+	Description     string  `json:"description"`
 	RequestID       string  `json:"request_id"`
 	ParentToolUseID *string `json:"parent_tool_use_id"`
+	Event           struct {
+		Type         string `json:"type"`
+		ContentBlock struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"content_block"`
+	} `json:"event"`
 	Request         struct {
-		Subtype     string          `json:"subtype"`
-		ToolName    string          `json:"tool_name"`
-		DisplayName string          `json:"display_name"`
-		Description string          `json:"description"`
-		Input       json.RawMessage `json:"input"`
+		Subtype               string          `json:"subtype"`
+		ToolName              string          `json:"tool_name"`
+		DisplayName           string          `json:"display_name"`
+		Description           string          `json:"description"`
+		Input                 json.RawMessage `json:"input"`
+		PermissionSuggestions json.RawMessage `json:"permission_suggestions"`
 	} `json:"request"`
 	Message struct {
 		Model   string `json:"model"`
@@ -131,15 +145,29 @@ func (s *session) superviseClaude(now time.Time) {
 			return
 		}
 	}
-	if now.Before(s.nextClaude) {
+	s.mu.Lock()
+	checked, signedIn, installed, recheck := s.claudeChecked, s.claudePath != "", s.claudeInstalled, s.claudeRecheck
+	if recheck {
+		s.claudeRecheck = false
+	}
+	s.mu.Unlock()
+	if checked && signedIn && !recheck {
 		return
 	}
-	s.nextClaude = now.Add(30 * time.Second)
+	if !recheck && now.Before(s.nextClaude) {
+		return
+	}
+	interval := 60 * time.Second
+	if installed {
+		interval = 30 * time.Second
+	}
+	s.nextClaude = now.Add(interval)
 	done := make(chan struct{})
 	s.claudeCheck = done
 	go func() {
-		s.setClaudeAvailability(checkClaude(s.ctx, s.findAgent("claude")))
-		s.write(time.Now())
+		if s.setClaudeAvailability(checkClaude(s.ctx, s.findAgent("claude"))) {
+			s.write(time.Now())
+		}
 		close(done)
 	}()
 }
@@ -147,6 +175,104 @@ func (s *session) superviseClaude(now time.Time) {
 type claudeAvailability struct {
 	path, configDir     string
 	installed, loggedIn bool
+	models              []payloadModel
+}
+
+type claudeInitModel struct {
+	Value                 string   `json:"value"`
+	ResolvedModel         string   `json:"resolvedModel"`
+	DisplayName           string   `json:"displayName"`
+	Overflow              bool     `json:"overflow"`
+	SupportsEffort        bool     `json:"supportsEffort"`
+	SupportedEffortLevels []string `json:"supportedEffortLevels"`
+}
+
+func parseClaudeInitModels(raw []claudeInitModel) []payloadModel {
+	defaultResolved := ""
+	for _, m := range raw {
+		if m.Value == "default" {
+			defaultResolved = m.ResolvedModel
+			break
+		}
+	}
+	var out []payloadModel
+	hasDefault := false
+	overflowCount := 0
+	for _, m := range raw {
+		if m.Value == "" || m.Value == "default" {
+			continue
+		}
+		if m.Overflow {
+			if overflowCount >= 8 {
+				continue
+			}
+			overflowCount++
+		}
+		var efforts []string
+		effort := ""
+		if m.SupportsEffort && len(m.SupportedEffortLevels) > 0 {
+			efforts = slices.Clone(m.SupportedEffortLevels)
+			if slices.Contains(efforts, "high") {
+				effort = "high"
+			} else {
+				effort = efforts[0]
+			}
+		}
+		isDef := !m.Overflow && defaultResolved != "" && (m.ResolvedModel == defaultResolved || m.Value == defaultResolved)
+		if isDef {
+			hasDefault = true
+		}
+		out = append(out, payloadModel{
+			ID:       claudePrefix + m.Value,
+			Label:    firstOf(strings.TrimSpace(m.DisplayName), m.Value),
+			Default:  isDef,
+			Effort:   effort,
+			Efforts:  efforts,
+			Overflow: m.Overflow,
+		})
+	}
+	if len(out) > 0 && !hasDefault {
+		out[0].Default = true
+	}
+	return out
+}
+
+func probeClaudeModels(ctx context.Context, path string) []payloadModel {
+	cmd := agentCommand(path, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
+	cmd.Env = agentEnv(path)
+	cmd.Stdin = strings.NewReader(`{"type":"control_request","request_id":"init-models","request":{"subtype":"initialize"}}` + "\n")
+	cmd.WaitDelay = 2 * time.Second
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = io.Discard
+	if err := startAgent(cmd); err != nil {
+		return nil
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	select {
+	case <-waited:
+	case <-ctx.Done():
+		return nil
+	case <-time.After(10 * time.Second):
+		logf("Claude Code model probe timed out after 10s; using default models")
+		return nil
+	}
+	for line := range strings.SplitSeq(out.String(), "\n") {
+		var env struct {
+			Type     string `json:"type"`
+			Response struct {
+				Subtype  string `json:"subtype"`
+				Response struct {
+					Models []claudeInitModel `json:"models"`
+				} `json:"response"`
+			} `json:"response"`
+		}
+		if json.Unmarshal([]byte(line), &env) == nil && env.Type == "control_response" && env.Response.Subtype == "success" && len(env.Response.Response.Models) > 0 {
+			return parseClaudeInitModels(env.Response.Response.Models)
+		}
+	}
+	return nil
 }
 
 // The auth command reads credentials with Claude Code's own code. Do not call this on the packet loop. A sign-in
@@ -174,7 +300,8 @@ func checkClaude(ctx context.Context, path string) claudeAvailability {
 	case err = <-waited:
 	case <-ctx.Done():
 		return found
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
+		logf("Claude Code auth check timed out after 10s (%s)", path)
 		return found
 	}
 	var status struct {
@@ -186,20 +313,27 @@ func checkClaude(ctx context.Context, path string) claudeAvailability {
 		if status.ConfigDirectory != "" {
 			found.configDir = status.ConfigDirectory
 		}
+		found.models = probeClaudeModels(ctx, path)
 	}
 	return found
 }
 
-func (s *session) setClaudeAvailability(found claudeAvailability) {
+func (s *session) setClaudeAvailability(found claudeAvailability) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.dirty = s.dirty || !s.claudeChecked
+	changed := !s.claudeChecked
 	s.claudeChecked = true
-	if s.claudeInstalled != found.installed || s.claudePath != found.path || s.claudeConfig != found.configDir {
-		logf("Claude Code installed=%t signed-in=%t", found.installed, found.loggedIn)
-		s.claudeInstalled, s.claudePath, s.claudeConfig = found.installed, found.path, found.configDir
+	if s.claudeInstalled != found.installed || s.claudePath != found.path || s.claudeConfig != found.configDir || !slices.EqualFunc(s.claudeModels, found.models, func(a, b payloadModel) bool {
+		return a.ID == b.ID && a.Label == b.Label && a.Default == b.Default && a.Effort == b.Effort && a.Overflow == b.Overflow && slices.Equal(a.Efforts, b.Efforts)
+	}) {
+		logf("Claude Code installed=%t signed-in=%t models=%d", found.installed, found.loggedIn, len(found.models))
+		s.claudeInstalled, s.claudePath, s.claudeConfig, s.claudeModels = found.installed, found.path, found.configDir, found.models
+		changed = true
+	}
+	if changed {
 		s.dirty = true
 	}
+	return changed
 }
 
 func (s *session) loadClaude(path string) {
@@ -282,9 +416,15 @@ func (s *session) applyClaude(p packet) (start func()) {
 		logf("Started Claude session %s in %s for %s", t.ID, t.Cwd, t.Origin)
 		start = s.claudeSend(t, p)
 	case "reply":
+		if strings.HasPrefix(p.Model, claudePrefix) && (slices.ContainsFunc(s.claudeModels, func(m payloadModel) bool { return m.ID == p.Model }) || slices.ContainsFunc(claudeModels(false), func(m payloadModel) bool { return m.ID == p.Model })) {
+			t.Model = p.Model
+		}
+		if p.Effort != "" && slices.Contains(claudeEfforts, p.Effort) {
+			t.Effort = p.Effort
+		}
 		start = s.claudeSend(t, p)
 	case "approve", "deny":
-		s.claudeAnswer(t, p.Approval, p.Type == "approve")
+		s.claudeAnswer(t, p.Approval, p.Type == "approve", p.Always, p.Choice)
 	case "stop":
 		s.claudeStop(t)
 	case "read":
@@ -295,9 +435,7 @@ func (s *session) applyClaude(p packet) (start func()) {
 			return nil
 		}
 		if err := renameClaudeSession(firstOf(s.claudeConfig, claudeConfigDir()), t.ID, title); err != nil {
-			t.err = oneLine("Couldn't rename the conversation: " + err.Error())
-			logf("Couldn't rename Claude session %s: %v", t.ID, err)
-			return nil
+			logf("Couldn't write Claude transcript rename for %s (%v); keeping title locally", t.ID, err)
 		}
 		t.Title = title
 		t.err = ""
@@ -320,7 +458,7 @@ func (s *session) claudeSend(t *claudeThread, p packet) func() {
 		return nil
 	}
 	t.addUser(p)
-	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--model", strings.TrimPrefix(t.Model, claudePrefix), "--permission-prompt-tool", "stdio"}
 	if t.Effort != "" {
 		args = append(args, "--effort", t.Effort)
@@ -335,6 +473,16 @@ func (s *session) claudeSend(t *claudeThread, p packet) func() {
 	t.run = r
 	path, configDir, cwd := s.claudePath, firstOf(s.claudeConfig, claudeConfigDir()), t.Cwd
 	return func() {
+		if cwd != "" {
+			if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.dirty = true
+				t.run, t.err = nil, "That project folder no longer exists. Pick another project."
+				logf("Couldn't start Claude for session %s: folder %q doesn't exist", t.ID, cwd)
+				return
+			}
+		}
 		names := claudeServerNames(configDir, cwd)
 		err := r.start(path, cwd, args, func(line []byte) { s.claudeEvent(t, r, line) }, func() { s.claudeExited(t, r) })
 		s.mu.Lock()
@@ -376,7 +524,7 @@ func (s *session) claudeWrite(t *claudeThread, r *claudeRun, p packet) {
 	logf("Sent the player's message to Claude session %s", t.ID)
 }
 
-func (s *session) claudeAnswer(t *claudeThread, id string, allow bool) {
+func (s *session) claudeAnswer(t *claudeThread, id string, allow, always bool, choice string) {
 	r := t.run
 	i := -1
 	if r != nil {
@@ -390,7 +538,26 @@ func (s *session) claudeAnswer(t *claudeThread, id string, allow bool) {
 	r.approvals = slices.Delete(r.approvals, i, i+1)
 	decision := map[string]any{"behavior": "deny", "message": "The player denied this from the game."}
 	if allow {
-		decision = map[string]any{"behavior": "allow", "updatedInput": a.input}
+		updatedInput := any(a.input)
+		if a.kind == "question" && a.question != "" && choice != "" {
+			rawMap := map[string]any{}
+			_ = json.Unmarshal(a.input, &rawMap)
+			rawMap["answers"] = map[string]string{a.question: choice}
+			updatedInput = rawMap
+		}
+		decision = map[string]any{"behavior": "allow", "updatedInput": updatedInput}
+		if always && a.kind != "plan" && a.kind != "question" {
+			if len(a.suggestions) > 2 && a.suggestions[0] == '[' {
+				decision["updatedPermissions"] = a.suggestions
+			} else if a.toolName != "" {
+				decision["updatedPermissions"] = []map[string]any{{
+					"type":        "addRules",
+					"rules":       []map[string]string{{"toolName": a.toolName}},
+					"behavior":    "allow",
+					"destination": "session",
+				}}
+			}
+		}
 	}
 	msg := map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": a.id, "response": decision}}
 	if err := r.send(msg); err != nil {
@@ -423,8 +590,12 @@ func (s *session) claudeExited(t *claudeThread, r *claudeRun) {
 	}
 	t.run = nil
 	s.dirty = true
+	s.poke()
 	if r.finished {
 		return
+	}
+	if !r.stopping {
+		s.claudeRecheck = true
 	}
 	reason := r.exitReason()
 	logf("Claude stopped in session %s: %s", t.ID, reason)
@@ -442,9 +613,43 @@ func (s *session) claudeEvent(t *claudeThread, r *claudeRun, line []byte) {
 		return
 	}
 	s.dirty = true
+	s.poke()
 	switch m.Type {
 	case "system":
 		t.Started = t.Started || m.Subtype == "init"
+		switch m.Subtype {
+		case "status":
+			if status := strings.TrimSpace(m.Status); status != "" {
+				r.activity = strings.ToUpper(status[:1]) + status[1:]
+			} else {
+				r.activity = ""
+			}
+		case "task_summary", "task_progress":
+			if line := firstOf(strings.TrimSpace(m.Summary), strings.TrimSpace(m.Description)); line != "" {
+				r.activity = trimText(oneLine(line), 80)
+			}
+		}
+	case "stream_event":
+		if m.ParentToolUseID != nil {
+			return
+		}
+		switch m.Event.Type {
+		case "content_block_start":
+			switch m.Event.ContentBlock.Type {
+			case "thinking":
+				r.activity = "Thinking"
+			case "text":
+				r.activity = "Writing"
+			case "tool_use":
+				if name := m.Event.ContentBlock.Name; name != "" {
+					r.activity = describeClaude(name, claudeInput{}, r.act.serverNames)
+				}
+			}
+		case "content_block_stop":
+			if r.activity == "Writing" || r.activity == "Thinking" {
+				r.activity = ""
+			}
+		}
 	case "assistant":
 		if m.ParentToolUseID != nil {
 			return
@@ -456,20 +661,24 @@ func (s *session) claudeEvent(t *claudeThread, r *claudeRun, line []byte) {
 		for _, c := range m.Message.Content {
 			switch c.Type {
 			case "text":
-				r.answer, r.activity = c.Text, "Writing"
-			case "thinking":
-				r.activity = "Thinking"
+				r.answer = c.Text
+				if r.activity == "Writing" {
+					r.activity = ""
+				}
 			case "tool_use":
 				var in claudeInput
 				json.Unmarshal(c.Input, &in)
 				r.tools[c.ID] = claudeToolUse{c.Name, in}
-				r.activity = describeClaude(c.Name, in, r.act.serverNames)
+				r.activity = firstOf(trimText(oneLine(in.Description), 80), describeClaude(c.Name, in, r.act.serverNames))
 			}
 		}
 	case "user":
 		for _, c := range m.Message.Content {
-			if tool, ok := r.tools[c.ToolUseID]; ok && c.Type == "tool_result" && !c.IsError && m.ParentToolUseID == nil {
-				r.act.addClaude(tool.name, tool.input, t.Cwd)
+			if c.Type == "tool_result" && m.ParentToolUseID == nil {
+				if tool, ok := r.tools[c.ToolUseID]; ok && !c.IsError {
+					r.act.addClaude(tool.name, tool.input, t.Cwd)
+				}
+				r.activity = ""
 			}
 		}
 	case "control_request":
@@ -490,9 +699,42 @@ func (s *session) claudeEvent(t *claudeThread, r *claudeRun, line []byte) {
 func claudeApprovalFor(m claudeMessage, cwd string) *claudeApproval {
 	var in claudeInput
 	json.Unmarshal(m.Request.Input, &in)
-	a := &claudeApproval{id: m.RequestID, input: m.Request.Input, kind: "command",
-		text: firstOf(in.Command, m.Request.DisplayName, m.Request.ToolName), reason: m.Request.Description}
-	if claudeFileTools[m.Request.ToolName] {
+	a := &claudeApproval{
+		id: m.RequestID, toolName: m.Request.ToolName, input: m.Request.Input,
+		suggestions: m.Request.PermissionSuggestions, kind: "command",
+		text: firstOf(in.Command, m.Request.DisplayName, m.Request.ToolName), reason: m.Request.Description,
+	}
+	switch {
+	case m.Request.ToolName == "ExitPlanMode":
+		var plan struct {
+			Plan string `json:"plan"`
+		}
+		_ = json.Unmarshal(m.Request.Input, &plan)
+		a.kind = "plan"
+		a.text = "Ready to carry out the plan"
+		a.reason = trimText(oneLine(firstOf(plan.Plan, m.Request.Description)), 220)
+	case m.Request.ToolName == "AskUserQuestion":
+		var ask struct {
+			Questions []struct {
+				Question string `json:"question"`
+				Options  []struct {
+					Label string `json:"label"`
+				} `json:"options"`
+			} `json:"questions"`
+		}
+		if json.Unmarshal(m.Request.Input, &ask) == nil && len(ask.Questions) > 0 {
+			q := ask.Questions[0]
+			a.kind = "question"
+			a.question = q.Question
+			a.text = firstOf(oneLine(q.Question), "Choose an option")
+			a.reason = ""
+			for _, opt := range q.Options {
+				if lbl := strings.TrimSpace(opt.Label); lbl != "" && len(a.options) < 4 {
+					a.options = append(a.options, trimText(lbl, 60))
+				}
+			}
+		}
+	case claudeFileTools[m.Request.ToolName]:
 		a.kind, a.text, a.reason = "file", relPath(firstOf(in.FilePath, in.NotebookPath), cwd), ""
 	}
 	if len(a.input) == 0 {
@@ -503,15 +745,22 @@ func claudeApprovalFor(m claudeMessage, cwd string) *claudeApproval {
 
 func (s *session) claudeFinish(t *claudeThread, r *claudeRun, m claudeMessage) {
 	now := time.Now().Unix()
+	if m.IsError && !r.stopping {
+		t.err = oneLine(firstOf(m.Result, strings.Join(m.Errors, "; "), "Claude couldn't finish the turn."))
+		logf("Claude reported an error in session %s: %s", t.ID, t.err)
+		if ans := oneLine(r.answer); ans != "" && (ans == t.err || strings.Contains(ans, t.err) || strings.Contains(t.err, ans)) {
+			r.answer = ""
+		}
+		lower := strings.ToLower(t.err)
+		if strings.Contains(lower, "authenticate") || strings.Contains(lower, "oauth") || strings.Contains(lower, "logged in") || strings.Contains(lower, "login") {
+			s.claudeRecheck = true
+		}
+	}
 	t.addTurns(r.entries(now)...)
 	if window := m.ModelUsage[r.model].ContextWindow; window > 0 {
 		used := r.usage.InputTokens + r.usage.CacheCreationInputTokens + r.usage.CacheReadInputTokens
 		left := int(math.Round(float64(max(window-used, 0)) / float64(window) * 100))
 		t.ContextLeft = &left
-	}
-	if m.IsError && !r.stopping {
-		t.err = oneLine(firstOf(m.Result, strings.Join(m.Errors, "; "), "Claude couldn't finish the turn."))
-		logf("Claude reported an error in session %s: %s", t.ID, t.err)
 	}
 	t.Updated = now
 	r.act, r.answer, r.activity, r.approvals, r.stopping = activity{serverNames: r.act.serverNames}, "", "", nil, false
@@ -549,7 +798,7 @@ func (t *claudeThread) payload() payloadThread {
 		p.Turns = append(slices.Clone(t.Turns), r.entries(r.since)...)
 		if len(r.approvals) > 0 {
 			a := r.approvals[0]
-			p.State, p.Approval = "needs_you", &payloadApproval{ID: a.id, Kind: a.kind, Text: a.text, Reason: a.reason}
+			p.State, p.Approval = "needs_you", &payloadApproval{ID: a.id, Kind: a.kind, Text: a.text, Reason: a.reason, Options: a.options}
 		}
 	}
 	if t.err != "" {
@@ -608,11 +857,20 @@ func describeClaude(name string, in claudeInput, serverNames map[string]string) 
 	switch name {
 	case "Bash":
 		cmd, _, _ := strings.Cut(in.Command, "\n")
+		if cmd == "" {
+			return "Running a command"
+		}
 		return trimText("Running "+cmd, 80)
 	case "Read":
+		if in.FilePath == "" {
+			return "Reading a file"
+		}
 		return "Reading " + filepath.Base(in.FilePath)
 	case "Edit", "MultiEdit", "Write", "NotebookEdit":
-		return "Editing " + filepath.Base(firstOf(in.FilePath, in.NotebookPath))
+		if p := firstOf(in.FilePath, in.NotebookPath); p != "" {
+			return "Editing " + filepath.Base(p)
+		}
+		return "Editing a file"
 	case "Glob", "Grep":
 		return "Searching"
 	case "WebSearch", "WebFetch":

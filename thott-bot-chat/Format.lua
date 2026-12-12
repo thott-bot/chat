@@ -7,8 +7,22 @@ function Format.Escape(text)
     return (tostring(text or ""):gsub("|", "||"))
 end
 
+local AGENT_NAMES = {
+    codex = "Codex",
+    claude = "Claude",
+    hermes = "Hermes",
+    gemini = "Gemini",
+    opencode = "OpenCode",
+    copilot = "Copilot",
+    goose = "Goose",
+    kiro = "Kiro",
+    cline = "Cline",
+    droid = "Droid",
+}
+
 function Format.Agent(thread)
-    return thread.agent == "claude" and "Claude" or "Codex"
+    local id = thread and thread.agent or "codex"
+    return AGENT_NAMES[id] or (id:gsub("^%l", string.upper))
 end
 
 function Format.Ago(seconds)
@@ -23,6 +37,32 @@ function Format.Ago(seconds)
     return math.floor(seconds / 86400) .. "d ago"
 end
 
+local function verbAgo(verb, at)
+    local diff = math.max(0, time() - at)
+    if diff < 60 then
+        return verb .. " just now"
+    elseif diff < 3600 then
+        return verb .. " " .. math.floor(diff / 60) .. "m ago"
+    elseif diff < 86400 then
+        return verb .. " " .. math.floor(diff / 3600) .. "h ago"
+    end
+    return verb .. " " .. math.floor(diff / 86400) .. "d ago"
+end
+
+function Format.SyncStatus(syncedAt, savedAt)
+    if syncedAt and syncedAt > 0 then
+        return verbAgo("Synced", syncedAt)
+    end
+    if savedAt and savedAt > 0 then
+        return verbAgo("Saved", savedAt)
+    end
+    return "Not synced yet"
+end
+
+function Format.SyncAgo(at)
+    return Format.SyncStatus(at, nil)
+end
+
 function Format.Clock(seconds)
     seconds = math.max(0, math.floor(seconds))
     return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
@@ -32,6 +72,11 @@ function Format.Status(thread, now)
     local state = thread.state
     if state == "needs_you" then
         if not thread.approval then
+            return "Waiting for your answer"
+        end
+        if thread.approval.kind == "plan" then
+            return "Plan ready for approval"
+        elseif thread.approval.kind == "question" then
             return "Waiting for your answer"
         end
         return thread.approval.kind == "file" and "Wants to change files" or "Wants to run a command"
@@ -47,6 +92,8 @@ function Format.Status(thread, now)
 end
 
 local waiting, failed = {}, {}
+local blockCache, blockCount = {}, 0
+local BLOCK_CACHE_MAX = 64
 
 local LOOKUP = {
     item = function(id)
@@ -73,18 +120,24 @@ function Format.Loaded(key, success)
     if success == false then
         failed[key] = true
     end
-    return was and success ~= false
+    if was and success ~= false then
+        wipe(blockCache)
+        blockCount = 0
+        return true
+    end
+    return false
 end
 
 local function linkify(text)
-    return (text:gsub("%[([^%]]+)%]%((%a+):(%d+)%)", function(label, kind, id)
+    text = text:gsub("%[([^%]]+)%]%((%a+):(%d+)%)", function(label, kind, id)
         local lookup = LOOKUP[kind]
         local name, link
         if lookup then
             name, link = lookup(tonumber(id))
         end
         return link and name:lower() == label:lower() and link or label
-    end))
+    end)
+    return (text:gsub("%[([^%]]+)%]%(https?://[^%s%)]+%)", "%1"))
 end
 
 local function emphasise(text, colour)
@@ -93,16 +146,40 @@ local function emphasise(text, colour)
 end
 
 function Format.Blocks(source, colour)
-    local blocks, fenced = {}, false
+    local key = colour .. "\0" .. source
+    local cached = blockCache[key]
+    if cached then
+        return cached
+    end
+    local blocks, fenced, codeLines = {}, false, nil
+    local function flushCode()
+        if codeLines and #codeLines > 0 then
+            local raw = table.concat(codeLines, "\n")
+            table.insert(blocks, { kind = "code", raw = raw, text = "|c" .. colour .. Format.Escape(raw) .. "|r" })
+        end
+        codeLines = nil
+    end
     for line in (source .. "\n"):gmatch("(.-)\r?\n") do
         if line:find("^```") then
+            if fenced then
+                flushCode()
+            else
+                codeLines = {}
+            end
             fenced = not fenced
         elseif fenced then
-            table.insert(blocks, { kind = "code", text = "|c" .. colour .. Format.Escape(line) .. "|r" })
+            table.insert(codeLines, line)
         elseif line:find("%S") then
             local item = line:match("^%s*[%-%*] (.*)$")
             table.insert(blocks, { kind = item and "item" or "paragraph", text = emphasise(item or line, colour) })
         end
     end
+    flushCode()
+    if blockCount >= BLOCK_CACHE_MAX then
+        wipe(blockCache)
+        blockCount = 0
+    end
+    blockCache[key] = blocks
+    blockCount = blockCount + 1
     return blocks
 end

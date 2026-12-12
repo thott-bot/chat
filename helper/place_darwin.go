@@ -13,9 +13,11 @@ import (
 )
 
 const (
-	appName      = "thott.bot chat.app"
-	releaseAsset = "thott.bot-chat-macOS.zip"
+	appName      = "thott.bot.app"
+	releaseAsset = "thott.bot-macOS.zip"
 	moveButton   = "Move to Applications Folder"
+	// macOS distributes via a drag-to-Applications .dmg so the app never prompts for Downloads access.
+	autoPlaceApp = false
 )
 
 var (
@@ -39,12 +41,12 @@ var (
 		return app, nil
 	}
 	askToMove = func(app, home string) (bool, error) {
-		question := "Move thott.bot chat to the Applications folder?"
+		question := "Move thott.bot to the Applications folder?"
 		if home != "/Applications" {
-			question = "Move thott.bot chat to the Applications folder in your home folder?"
+			question = "Move thott.bot to the Applications folder in your home folder?"
 		}
-		text := question + "\n\nthott.bot chat removes the copy in the current folder."
-		script := []string{"on run argv", `display dialog (item 1 of argv) with title "thott.bot chat" buttons {"Do Not Move", "` + moveButton + `"} default button 2`}
+		text := question + "\n\nthott.bot removes the copy in the current folder."
+		script := []string{"on run argv", `display dialog (item 1 of argv) with title "thott.bot" buttons {"Do Not Move", "` + moveButton + `"} default button 2`}
 		args := []string{text}
 		if icon := filepath.Join(app, "Contents", "Resources", "AppIcon.icns"); isFile(icon) {
 			script[1] += " with icon (POSIX file (item 2 of argv))"
@@ -60,7 +62,7 @@ var (
 	}
 )
 
-func appExe(app string) string { return filepath.Join(app, "Contents", "MacOS", "thott.bot chat") }
+func appExe(app string) string { return filepath.Join(app, "Contents", "MacOS", "thott.bot") }
 
 // copyApp copies the bundle with its code signature. It removes the quarantine flag, as Finder does when the player
 // moves an app, so macOS does not open the copy from a random read-only location (App Translocation).
@@ -86,7 +88,7 @@ func extractApp(zip, dir string) (string, error) {
 	}
 	app := filepath.Join(dir, appName)
 	if !isFile(appExe(app)) {
-		return "", fmt.Errorf("the download has no %s", filepath.Join(appName, "Contents", "MacOS", "thott.bot chat"))
+		return "", fmt.Errorf("the download has no %s", filepath.Join(appName, "Contents", "MacOS", "thott.bot"))
 	}
 	return app, nil
 }

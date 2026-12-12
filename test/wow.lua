@@ -1,7 +1,7 @@
 -- Fakes the WoW API that the addon uses. Widgets keep their state. Timers fire on a game clock that only wow.Run
 -- moves, one frame per call. The fake lays out only a frame with one anchor on UIParent. Text size is approximate: 6
 -- units per character, 13 per line.
-local wow = { now = 1790968020, timers = {}, sent = {}, chat = {}, loaded = {}, texts = {}, addons = {}, bits = {}, payload = nil }
+local wow = { now = 1790968020, timers = {}, sent = {}, chat = {}, loaded = {}, texts = {}, addons = {}, bits = {}, payload = nil, sounds = {}, log = {} }
 
 local Widget = {}
 Widget.__index = function(_, key)
@@ -89,6 +89,7 @@ function Widget:GetTop() local _, bottom = corner(self) return bottom and bottom
 function Widget:GetCenter() return 0, 0 end
 function Widget:IsMouseOver() return false end
 function Widget:SetText(text) self._text = text == nil and "" or tostring(text) if self._scripts.OnTextChanged then self._scripts.OnTextChanged(self, true) end end
+function Widget:Insert(text) self:SetText((self._text or "") .. (text or "")) end
 function Widget:GetText() return self._text end
 function Widget:GetStringHeight() return 13 * math.max(1, math.ceil(#self._text * 6 / math.max(1, self._width))) end
 function Widget:GetUnboundedStringWidth() return #self._text * 6 end
@@ -100,6 +101,7 @@ function Widget:GetVerticalScrollRange() return 0 end
 function Widget:SetVerticalScroll(offset) self._scroll = offset end
 function Widget:GetVerticalScroll() return self._scroll or 0 end
 function Widget:SetAlpha(alpha) self._alpha = alpha end
+function Widget:SetClampedToScreen(clamped) self._clamped = clamped end
 function Widget:CreateTexture() return widget("Texture", self) end
 function Widget:CreateMaskTexture() return widget("MaskTexture", self) end
 function Widget:CreateFontString() local text = widget("FontString", self) table.insert(wow.texts, text) return text end
@@ -128,6 +130,14 @@ UIParent = widget("Frame")
 UIParent._width, UIParent._height = 1366, 768
 Minimap = widget("Frame", UIParent)
 GameTooltip = widget("GameTooltip", UIParent)
+GameTooltip._lines = {}
+function GameTooltip:AddDoubleLine(left, right)
+    table.insert(self._lines, { left, right })
+end
+function GameTooltip:ClearLines()
+    self._lines = {}
+    self._tbPriceShown = nil
+end
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, text) table.insert(wow.chat, text) end }
 ChatTypeInfo = { WHISPER = { r = 1, g = 0.5, b = 1 } }
 NORMAL_FONT_COLOR = { GetRGB = function() return 1, 0.82, 0 end }
@@ -146,6 +156,12 @@ EventRegistry = { callbacks = {} }
 function EventRegistry:RegisterCallback(event, handler, owner) self.callbacks[event] = function(...) handler(owner, ...) end end
 
 function PlaySound() end
+-- A sound file plays once the test lists it in wow.sounds, as a file the app filled does. An empty file never plays,
+-- and nothing plays while wow.muted, as with the game's sound off.
+function PlaySoundFile(path) return not wow.muted and wow.sounds[path:match("([^\\]+)%.wav$")] or false, 1 end
+function StopSound() end
+C_Log = { LogMessage = function(text) table.insert(wow.log, text) end }
+function debugprofilestop() return wow.now * 1000 end
 function time() return math.floor(wow.now) end
 function GetTime() return wow.now end
 PixelUtil = { GetPixelToUIUnitFactor = function() return 768 / 1080 end }
@@ -182,6 +198,20 @@ function CopyTable(source)
     for key, value in pairs(source) do copy[key] = type(value) == "table" and CopyTable(value) or value end
     return copy
 end
+
+-- WoW's bitlib; stock Lua 5.1 has none.
+bit = bit or {
+    bxor = function(a, b)
+        local result, place = 0, 1
+        while a > 0 or b > 0 do
+            if a % 2 ~= b % 2 then
+                result = result + place
+            end
+            a, b, place = math.floor(a / 2), math.floor(b / 2), place * 2
+        end
+        return result
+    end,
+}
 
 C_Timer = {}
 local function timer(seconds, callback, repeating)
@@ -239,10 +269,10 @@ C_AddOns = {
     DoesAddOnExist = function() return true end,
     EnableAddOn = function(name) wow.addons[name] = true end,
     DisableAddOn = function(name) wow.addons[name] = nil end,
-    -- Each save records the 128 thott-bot-chat-bit-NNN states as one 16-byte frame. bit-001 is the high bit of the first byte.
+    -- Each save records the 256 thott-bot-chat-bit-NNN states as one 32-byte frame. bit-001 is the high bit of the first byte.
     SaveAddOns = function()
         local bytes = {}
-        for byte = 0, 15 do
+        for byte = 0, 31 do
             local value = 0
             for bit = 1, 8 do
                 value = value * 2 + (wow.addons[string.format("thott-bot-chat-bit-%03d", byte * 8 + bit)] and 1 or 0)
@@ -306,7 +336,11 @@ C_SpellBook = {
     GetSpellBookItemInfo = function() return { spellID = 133, itemType = 1, isOffSpec = false, name = "Fireball", subName = "Rank 1" } end,
 }
 C_Reputation = { GetNumFactions = function() return 1 end, GetFactionDataByIndex = function() return { factionID = 72, name = "Stormwind", currentStanding = 3000, isHeader = false } end }
-C_UnitAuras = { GetAuraDataByIndex = function(_, index) return index == 1 and { spellId = 1459, name = "Arcane Intellect" } or nil end }
+C_UnitAuras = { GetAuraDataByIndex = function(_, index, filter)
+    if index ~= 1 then return nil end
+    if filter == "HARMFUL" then return { spellId = 702, name = "Curse of Weakness" } end
+    return { spellId = 1459, name = "Arcane Intellect" }
+end }
 C_GameRules = { IsHardcoreActive = function() return false end }
 C_Item = {
     GetItemInfo = function(id) if id == 6948 then return "Hearthstone", "|cffffffff|Hitem:6948::::::::33:::::::::|h[Hearthstone]|h|r" end end,

@@ -93,7 +93,7 @@ const folderScript = `[Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 $d = New-Object System.Windows.Forms.FolderBrowserDialog
 $d.Description = 'Choose your World of Warcraft folder'
-$owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true; Text = 'thott.bot chat'}
+$owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true; Text = 'thott.bot'}
 if ($d.ShowDialog($owner) -eq 'OK') { $d.SelectedPath }`
 
 func chooseFolder() (string, error) {
@@ -115,6 +115,55 @@ func openURL(url string) {
 	}
 }
 
+var (
+	user32               = windows.NewLazySystemDLL("user32.dll")
+	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
+	procOpenClipboard    = user32.NewProc("OpenClipboard")
+	procCloseClipboard   = user32.NewProc("CloseClipboard")
+	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
+	procSetClipboardData = user32.NewProc("SetClipboardData")
+	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
+	procGlobalLock       = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
+	procGlobalFree       = kernel32.NewProc("GlobalFree")
+)
+
+func copyToClipboard(text string) error {
+	utf16, err := windows.UTF16FromString(text)
+	if err != nil {
+		return err
+	}
+	const (
+		cfUnicodeText = 13
+		gmemMoveable  = 0x0002
+	)
+	if r, _, e := procOpenClipboard.Call(0); r == 0 {
+		return e
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+	bytesLen := uintptr(len(utf16) * 2)
+	hMem, _, e := procGlobalAlloc.Call(gmemMoveable, bytesLen)
+	if hMem == 0 {
+		return e
+	}
+	ptr, _, e := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return e
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(utf16))
+	copy(dst, utf16)
+	procGlobalUnlock.Call(hMem)
+	if r, _, e := procSetClipboardData.Call(cfUnicodeText, hMem); r == 0 {
+		procGlobalFree.Call(hMem)
+		return e
+	}
+	return nil
+}
+
+const autostartSupported = true
+
 var runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
 func setAutostart(on bool, exe string) error {
@@ -124,9 +173,11 @@ func setAutostart(on bool, exe string) error {
 	}
 	defer k.Close()
 	if on {
-		return k.SetStringValue("thott.bot chat", `"`+exe+`" --watch`)
+		_ = k.DeleteValue("thott.bot chat")
+		return k.SetStringValue("thott.bot", `"`+exe+`" --watch`)
 	}
-	if err := k.DeleteValue("thott.bot chat"); err != nil && !errors.Is(err, registry.ErrNotExist) {
+	_ = k.DeleteValue("thott.bot chat")
+	if err := k.DeleteValue("thott.bot"); err != nil && !errors.Is(err, registry.ErrNotExist) {
 		return err
 	}
 	return nil

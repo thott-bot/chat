@@ -1,0 +1,14 @@
+package-as: thott-bot-chat
+
+move-folders:
+  thott-bot-chat/thott-bot-chat: thott-bot-chat
+
+ignore:
+  - .github
+  - helper
+  - samples
+  - test
+  - tools
+  - go.mod
+  - go.sum
+  - README.md

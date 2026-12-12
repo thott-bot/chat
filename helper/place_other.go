@@ -9,8 +9,9 @@ import (
 
 // No release is built for this system, so the app neither moves nor updates itself.
 const (
-	appName      = "thott.bot chat"
+	appName      = "thott.bot"
 	releaseAsset = ""
+	autoPlaceApp = false
 )
 
 var (

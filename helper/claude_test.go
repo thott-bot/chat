@@ -146,7 +146,7 @@ func TestClaudeConversationFromTheGame(t *testing.T) {
 	th = h.wait("allowed", func(th payloadThread) bool {
 		return th.State == "active" && th.Approval == nil && strings.Contains(h.logged(), `"behavior":"allow","updatedInput":{"command":"ping -c 40 127.0.0.1"`)
 	})
-	if th.Activity != "Running ping -c 40 127.0.0.1" || th.Since == 0 {
+	if th.Activity != "Ping localhost 40 times" || th.Since == 0 {
 		t.Fatalf("allow: %+v", th)
 	}
 	h.send(packet{Type: "reply", Thread: id, Text: "And after that?"})
@@ -176,5 +176,32 @@ func TestClaudeConversationFromTheGame(t *testing.T) {
 	again.idle("after restart")
 	if !strings.Contains(again.logged(), "--resume "+id) {
 		t.Fatal("a restarted helper didn't resume the session")
+	}
+}
+
+func TestSuperviseClaudeSkipsPollingOnceSignedIn(t *testing.T) {
+	s := newSession("", map[string]string{}, func() {})
+	s.writer = &payloadWriter{path: filepath.Join(t.TempDir(), "Payload.lua")}
+	calls := 0
+	s.findAgent = func(string) string {
+		calls++
+		return ""
+	}
+	s.setClaudeAvailability(claudeAvailability{path: "/bin/claude", installed: true, loggedIn: true})
+	now := time.Now()
+	s.superviseClaude(now)
+	s.superviseClaude(now.Add(5 * time.Minute))
+	if calls != 0 {
+		t.Fatalf("superviseClaude polled %d times while already signed in", calls)
+	}
+	s.mu.Lock()
+	s.claudeRecheck = true
+	s.mu.Unlock()
+	s.superviseClaude(now.Add(6 * time.Minute))
+	if s.claudeCheck != nil {
+		<-s.claudeCheck
+	}
+	if calls != 1 {
+		t.Fatalf("superviseClaude did not recheck when flagged: calls=%d", calls)
 	}
 }

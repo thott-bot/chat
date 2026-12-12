@@ -22,7 +22,17 @@ local function find(list, key, value)
 end
 
 function Actions.Agent(model)
-    return model.id:find("^claude:") and "claude" or "codex"
+    if not model or not model.id then
+        return "codex"
+    end
+    if model.id:find("^claude:") then
+        return "claude"
+    end
+    local acp = model.id:match("^acp:([^:]+):")
+    if acp then
+        return acp
+    end
+    return "codex"
 end
 
 function Actions.Choice()
@@ -64,8 +74,48 @@ function Actions.Ask(text)
     }, seq)
 end
 
+function Actions.ThreadChoice(thread)
+    if not thread then
+        return Actions.Choice()
+    end
+    local overrides = T.settings.threadChoice and T.settings.threadChoice[thread.id] or {}
+    local modelID = overrides.model or thread.model
+    local model = find(T.Store.models, "id", modelID)
+    local effort = overrides.effort or thread.effort
+    if model and model.efforts and #model.efforts > 0 then
+        if not tContains(model.efforts, effort) then
+            effort = model.effort
+        end
+    end
+    return { model = model, effort = effort, modelID = modelID }
+end
+
+function Actions.ChooseForThread(thread, key, value)
+    if not thread then
+        return Actions.Choose(key, value)
+    end
+    T.settings.threadChoice = T.settings.threadChoice or {}
+    local entry = T.settings.threadChoice[thread.id] or {}
+    T.settings.threadChoice[thread.id] = entry
+    if key == "model" and entry.model ~= value then
+        entry.effort = nil
+    end
+    entry[key] = value
+    T.Fire("StoreChanged", {})
+end
+
 function Actions.Reply(thread, text)
-    local seq = message({ type = "reply", thread = thread.id, text = text })
+    local overrides = T.settings.threadChoice and T.settings.threadChoice[thread.id]
+    local packet = { type = "reply", thread = thread.id, text = text }
+    if overrides then
+        if overrides.model and overrides.model ~= "" then
+            packet.model = overrides.model
+        end
+        if overrides.effort and overrides.effort ~= "" then
+            packet.effort = overrides.effort
+        end
+    end
+    local seq = message(packet)
     if seq then
         T.Store.AddReply(thread, text, seq)
     end
@@ -93,9 +143,15 @@ function Actions.Rename(thread, title)
     end
 end
 
-function Actions.Answer(thread, allow)
+function Actions.Answer(thread, allow, always, choice)
     local approval = thread.approval
-    if approval and send({ type = allow and "approve" or "deny", thread = thread.id, approval = approval.id }) then
+    if approval and send({
+        type = allow and "approve" or "deny",
+        thread = thread.id,
+        approval = approval.id,
+        always = (allow and always) and true or nil,
+        choice = (allow and choice and choice ~= "") and choice or nil,
+    }) then
         T.Store.Answer(thread, approval.id)
     end
 end
@@ -108,4 +164,19 @@ function Actions.Read(thread)
     if T.Store.MarkRead(thread) then
         T.Transport.Send({ type = "read", thread = thread.id })
     end
+end
+
+function Actions.Copy(text, fallback)
+    if type(text) ~= "string" or text == "" then
+        return false
+    end
+    if T.Store.received and T.Store.codex ~= "offline" and T.Store.codex ~= "restart" then
+        if T.Transport.Send({ type = "copy", text = text }) then
+            return true
+        end
+    end
+    if fallback then
+        fallback(text)
+    end
+    return false
 end

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	chat "github.com/thott-bot/chat"
+	chat "github.com/thott-bot/addon"
 	"golang.org/x/image/font/sfnt"
 )
 

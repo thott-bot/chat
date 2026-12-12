@@ -1,4 +1,4 @@
-module github.com/thott-bot/chat
+module github.com/thott-bot/addon
 
 go 1.26.10
 

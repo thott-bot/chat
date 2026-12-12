@@ -6,7 +6,7 @@
     "race": "Human",
     "class": "Mage",
     "color": "class-mage",
-    "contextText": "Game: WoW Forever 1.60.1.70245\nCharacter: level 33 Human Mage, Alliance · XP 41200 / 66300, rested 12000 · 34g 56s 78c\nLocation: Refuge Pointe, Arathi Highlands 45.0, 47.0 · resting\nQuests (2):\n  Hints of a New Plague? (quest:657) level 34 · ready to turn in\n  Land Ho! (quest:663) level 35\nEquipped: item:7048, item:4320, item:7046\nBags: item:6948, item:4306 ×14, item:4338 ×6\nTalents: Improved Frostbolt (Rank 5), Frostbite (Rank 3), Ice Shards (Rank 2)\nSkills: Tailoring 165/225, First Aid 150/225, Staves 165/165, Daggers 120/165\nSpells known: Frostbolt (Rank 5), Fireball (Rank 6), Frost Nova (Rank 3), Blink, Polymorph (Rank 2), Arcane Intellect (Rank 2), Mage Armor (Rank 1), Conjure Water (Rank 4), Evocation, Counterspell\nReputation: Stormwind (faction:72) 4000, Ironforge (faction:47) 3100, Darnassus (faction:69) 3100, Gnomeregan Exiles (faction:54) 3100\nBuffs: Arcane Intellect, Mage Armor",
+    "contextText": "Game: WoW Forever 1.60.1.70245\nTarget: Syndicate Conjuror (npc:2590) level 36, hostile\nOpen quest: Hints of a New Plague? (quest:657) · reward choices: Azure Silk Vest (item:7048), Crimson Silk Gloves (item:7064)\nBuffs: Arcane Intellect, Mage Armor\nDebuffs: Curse of Weakness\nRecent Lua errors (1):\n  Interface\\AddOns\\ManaBar\\Bars.lua:48: attempt to index field 'bar' (a nil value)",
     "zone": "Arathi Highlands",
     "subzone": "Refuge Pointe",
     "xp": 41200,
@@ -28,16 +28,25 @@
         {"id": "gpt-6-astra", "label": "GPT-6-Astra", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
         {"id": "gpt-6-sol", "label": "GPT-6-Sol", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
         {"id": "gpt-6-luna", "label": "GPT-6-Luna", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-        {"id": "gpt-5.6-sol", "label": "GPT-5.6-Sol", "default": false, "effort": "low", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
-        {"id": "gpt-5.6-terra", "label": "GPT-5.6-Terra", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
-        {"id": "gpt-5.6-luna", "label": "GPT-5.6-Luna", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-        {"id": "gpt-5.5", "label": "GPT-5.5", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh"]},
-        {"id": "claude:opus", "label": "Claude Opus", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-        {"id": "claude:sonnet", "label": "Claude Sonnet", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"]}
+        {"id": "gpt-5.6-sol", "label": "GPT-5.6-Sol", "default": false, "effort": "low", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "overflow": true},
+        {"id": "gpt-5.6-terra", "label": "GPT-5.6-Terra", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "overflow": true},
+        {"id": "gpt-5.6-luna", "label": "GPT-5.6-Luna", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh", "max"], "overflow": true},
+        {"id": "gpt-5.5", "label": "GPT-5.5", "default": false, "effort": "medium", "efforts": ["low", "medium", "high", "xhigh"], "overflow": true},
+        {"id": "claude:opus", "label": "Opus 5.5", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "claude:fable", "label": "Fable 5.2", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "claude:sonnet", "label": "Sonnet 5.5", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "claude:claude-haiku-5-5", "label": "Haiku 5.5", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "claude:claude-fable-5-1", "label": "Fable 5.1", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"], "overflow": true},
+        {"id": "claude:claude-opus-5", "label": "Opus 5", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"], "overflow": true},
+        {"id": "claude:claude-sonnet-5", "label": "Sonnet 5", "default": false, "effort": "high", "efforts": ["low", "medium", "high", "xhigh", "max"], "overflow": true}
       ],
       "projects": [
         { "label": "wow", "cwd": "~/wow" },
-        { "label": "ManaBar", "cwd": "~/code/ManaBar" }
+        { "label": "ManaBar", "cwd": "~/code/ManaBar" },
+        { "label": "thott.bot", "cwd": "~/code/thott.bot" },
+        { "label": "RaidNotes", "cwd": "~/code/RaidNotes" },
+        { "label": "WeakAuras", "cwd": "~/code/WeakAuras" },
+        { "label": "BagSort", "cwd": "~/code/BagSort" }
       ],
       "threads": [
         {
@@ -105,7 +114,7 @@
       "at": 1790967000,
       "helper": "0.3.0",
       "codex": "offline",
-      "note": "The thott.bot chat app isn't running."
+      "note": "The thott.bot app isn't running."
     },
     "restart": {
       "v": 4,
@@ -117,6 +126,9 @@
     }
   },
   "scenes": [
+    { "group": "Quick menu & prices", "name": "Quick popover & tooltips (interactive)", "payload": "ready", "view": { "quick": "popover", "world": true } },
+    { "group": "Quick menu & prices", "name": "Auction tooltips (compare items)", "payload": "ready", "view": { "quick": "tooltips", "world": true } },
+    { "group": "Quick menu & prices", "name": "Minimap button & tooltip", "payload": "ready", "view": { "quick": "minimap", "world": true } },
     { "group": "Conversation", "name": "A question about your character", "payload": "ready", "view": { "selected": "019a7c2e-0002", "open": ["1"] } },
     { "group": "Conversation", "name": "Sending a reply", "payload": "ready", "view": { "selected": "019a7c2e-0002", "outbox": { "019a7c2e-0002": [{ "role": "user", "text": "Thanks. Where do I train it?", "at": 1790968017, "context": true, "status": "Sending…" }] } } },
     { "group": "Conversation", "name": "Claude replied", "payload": "ready", "view": { "selected": "6d2f9b14-0006", "open": ["1"] } },
@@ -127,15 +139,15 @@
     { "group": "AI at work", "name": "Approve a command", "payload": "ready", "view": { "selected": "019a7c2e-0004" } },
     { "group": "AI at work", "name": "Stopped", "payload": "ready", "view": { "selected": "019a7c2e-0005" } },
     { "group": "Menus", "name": "Settings", "payload": "ready", "view": { "selected": "019a7c2e-0002", "panel": "settings", "world": true } },
-    { "group": "Menus", "name": "What's sent", "payload": "ready", "view": { "selected": "019a7c2e-0002", "panel": "context" } },
+    { "group": "Menus", "name": "Game Details", "payload": "ready", "view": { "selected": "019a7c2e-0002", "panel": "context", "parts": ["Target", "Game Windows"] } },
     { "group": "Menus", "name": "Choose model and project", "payload": "ready", "view": { "screen": "new", "panel": "choice" } },
-    { "group": "Menus", "name": "Exactly what's sent", "payload": "ready", "view": { "selected": "019a7c2e-0002", "panel": "preview", "parts": ["Character", "Location", "Quest log", "Gear", "Bags", "Talents", "Skills", "Spells known", "Target", "Reputation", "Buffs"] } },
+    { "group": "Menus", "name": "Game Details Preview", "payload": "ready", "view": { "selected": "019a7c2e-0002", "panel": "preview", "parts": ["Target", "Game Windows", "Buffs and Debuffs", "Lua Errors"] } },
     { "group": "Alerts", "name": "Codex signed out", "payload": "ready", "view": { "selected": "019a7c2e-0002", "notice": { "text": "Sign in to the Codex CLI on this computer." } } },
-    { "group": "Alerts", "name": "No CLI found", "payload": "ready", "view": { "selected": "019a7c2e-0002", "notice": { "text": "Install the Codex CLI or the Claude Code CLI." } } },
+    { "group": "Alerts", "name": "No CLI found", "payload": "ready", "view": { "selected": "019a7c2e-0002", "notice": { "text": "Install the Codex CLI, the Claude Code CLI or another supported CLI." } } },
     { "group": "Alerts", "name": "Updates running low", "payload": "ready", "view": { "selected": "019a7c2e-0002", "notice": { "text": "Live updates run out soon this session.", "reload": true } } },
     { "group": "Alerts", "name": "Alerts", "payload": "ready", "view": { "toasts": ["019a7c2e-0004", "019a7c2e-0002", "019a7c2e-0005"] } },
     { "group": "Window", "name": "First run", "payload": "offline" },
-    { "group": "Window", "name": "Restart WoW", "payload": "restart" },
+    { "group": "Window", "name": "Restart WoW Forever", "payload": "restart" },
     { "group": "Window", "name": "Minimized", "payload": "ready", "view": { "selected": "019a7c2e-0003", "mini": true } },
     { "group": "Conversation", "name": "Rename a conversation", "payload": "ready", "view": { "selected": "019a7c2e-0002", "renaming": true } }
   ]

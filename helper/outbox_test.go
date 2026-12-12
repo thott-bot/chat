@@ -1,14 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"compress/zlib"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,22 +19,36 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-func encodeFrames(json string, counter byte) [][frameBytes]byte {
+// encodeFrames builds a packet's frames as Transport.lua does: its blocks as they are, then repair frames.
+func encodeFrames(json string, tag byte, repairs int) [][frameBytes]byte {
 	var z bytes.Buffer
 	w := zlib.NewWriter(&z)
 	w.Write([]byte(json))
 	w.Close()
-	data := append([]byte{byte(z.Len() >> 8), byte(z.Len())}, z.Bytes()...)
+	stream := append([]byte{byte(z.Len() >> 8), byte(z.Len())}, z.Bytes()...)
+	n := (len(stream) + blockBytes - 1) / blockBytes
+	blocks := make([]block, n)
+	for i := range blocks {
+		copy(blocks[i][:], stream[i*blockBytes:])
+	}
+	frame := func(id int, data block) [frameBytes]byte {
+		f := [frameBytes]byte{tag, byte(n >> 4), byte(n<<4) | byte(id>>8), byte(id)}
+		copy(f[headerBytes:], data[:])
+		return f
+	}
 	var frames [][frameBytes]byte
-	for first := true; len(data) > 0; first = false {
-		counter = (counter + 1) & 0x7f
-		var f [frameBytes]byte
-		f[0] = counter
-		if first {
-			f[0] |= 0x80
+	for id, b := range blocks {
+		frames = append(frames, frame(id, b))
+	}
+	for id := n; id < n+repairs; id++ {
+		var sum block
+		row := repairRow(id, n)
+		for i := range blocks {
+			if row[i/64]>>(i%64)&1 == 1 {
+				xorBlock(&sum, &blocks[i])
+			}
 		}
-		data = data[copy(f[1:], data):]
-		frames = append(frames, f)
+		frames = append(frames, frame(id, sum))
 	}
 	return frames
 }
@@ -59,7 +72,7 @@ const replyJSON = `{"type":"reply","session":"s1790000000","seq":7,"at":17900000
 	`"contextText":"WoW Forever 1.60.1.70009 · interface 16001\nCharacter: level 12 Night Elf Druid (race 4, class 11), Alliance"}`
 
 func TestParseFrame(t *testing.T) {
-	want := [frameBytes]byte{0x80, 0x01, 0xff, 0x00, 0x5a}
+	want := [frameBytes]byte{0x80, 0x01, 0xff, 0x00, 0x5a, frameBytes - 1: 0x3c}
 	got, ok := parseFrame([]byte(addOnsText(want)))
 	if !ok || got != want {
 		t.Fatalf("got %x %v", got, ok)
@@ -70,66 +83,105 @@ func TestParseFrame(t *testing.T) {
 	}
 }
 
-func TestFrameDecoder(t *testing.T) {
-	frames := encodeFrames(replyJSON, 126)
+func decodeAll(d *frameDecoder, frames [][frameBytes]byte, now time.Time) []packet {
+	var got []packet
+	for _, f := range frames {
+		if data, _, rebuilt := d.add(f, now); data != nil {
+			p, err := decodePacket(data)
+			if err != nil {
+				panic(err)
+			}
+			p.Rebuilt = rebuilt
+			got = append(got, p)
+		}
+	}
+	return got
+}
+
+func longReply(seq int, context int) string {
+	noise := make([]byte, context)
+	random := rand.New(rand.NewPCG(uint64(seq), 1))
+	for i := range noise {
+		noise[i] = byte(random.Uint32())
+	}
+	return fmt.Sprintf(`{"type":"reply","session":"s1790000000","seq":%d,"at":1790000000,"thread":"t1","text":"hi","contextText":"%x"}`, seq, noise)
+}
+
+func TestFrameDecoderRebuildsLostFrames(t *testing.T) {
+	now := time.Unix(1790000000, 0)
+	frames := encodeFrames(replyJSON, 3, 0)
 	if len(frames) < 4 {
 		t.Fatalf("want a multi-frame packet, got %d frames", len(frames))
 	}
-	decode := func(d *frameDecoder, frames [][frameBytes]byte) (packet, bool) {
-		for _, f := range frames {
-			if data := d.add(f); data != nil {
-				p, err := decodePacket(data)
-				return p, err == nil
-			}
-		}
-		return packet{}, false
-	}
-
-	var d frameDecoder
-	d.start([frameBytes]byte{126})
-
 	var twice [][frameBytes]byte
 	for _, f := range frames {
 		twice = append(twice, f, f)
 	}
-	p, ok := decode(&d, twice)
-	if !ok || p.Type != "reply" || p.Session != "s1790000000" || p.Seq != 7 || p.Thread != "t1" || !strings.HasPrefix(p.ContextText, "WoW Forever") {
-		t.Fatalf("decoded %+v %v", p, ok)
+	var d frameDecoder
+	if got := decodeAll(&d, twice, now); len(got) != 1 || got[0].Seq != 7 || got[0].Thread != "t1" || got[0].Rebuilt != 0 || !strings.HasPrefix(got[0].ContextText, "WoW Forever") {
+		t.Fatalf("decoded %+v", got)
 	}
 
-	d = frameDecoder{}
-	gap := append(append([][frameBytes]byte{}, frames[:2]...), frames[3:]...)
-	if _, ok := decode(&d, gap); ok {
-		t.Fatal("decoded a packet with a missing frame")
-	}
-	next := encodeFrames(strings.Replace(replyJSON, `"seq":7`, `"seq":8`, 1), frames[len(frames)-1][0]&0x7f)
-	if p, ok := decode(&d, next); !ok || p.Seq != 8 {
-		t.Fatalf("packet after a gap: %+v %v", p, ok)
+	// Any loss: each frame the app misses costs one more repair frame, give or take, never the packet.
+	random := rand.New(rand.NewPCG(7, 7))
+	for _, size := range []int{0, 1500, 6000} {
+		for _, loss := range []float64{0.03, 0.3, 0.7} {
+			for run := range 20 {
+				all := encodeFrames(longReply(run+1, size), byte(run), 4000)
+				n := int(all[0][1])<<4 | int(all[0][2]>>4)
+				var kept [][frameBytes]byte
+				missed := 0
+				for i, f := range all {
+					if random.Float64() < loss {
+						missed += min(1, max(0, n-i))
+						continue
+					}
+					kept = append(kept, f)
+				}
+				var d frameDecoder
+				got := decodeAll(&d, kept, now)
+				if len(got) != 1 || got[0].Seq != float64(run+1) || got[0].Rebuilt != missed {
+					t.Fatalf("%d bytes of context, %.0f%% lost, run %d: got %+v, %d blocks missed", size, loss*100, run, got, missed)
+				}
+			}
+		}
 	}
 
+	// Packets in flight together, each with its own tag.
+	a, b := encodeFrames(longReply(1, 500), 1, 30), encodeFrames(longReply(2, 500), 2, 30)
+	var mixed [][frameBytes]byte
+	for i := range max(len(a), len(b)) {
+		if i < len(a) && i%3 != 0 {
+			mixed = append(mixed, a[i])
+		}
+		if i < len(b) && i%4 != 0 {
+			mixed = append(mixed, b[i])
+		}
+	}
 	d = frameDecoder{}
-	if _, ok := decode(&d, frames[1:]); ok {
-		t.Fatal("decoded a packet without its first frame")
+	if got := decodeAll(&d, mixed, now); len(got) != 2 || got[0].Seq+got[1].Seq != 3 {
+		t.Fatalf("interleaved packets: %+v", got)
 	}
 
+	// A tag's next packet after the last one's frames stopped, even one of the same size, is a new packet.
 	d = frameDecoder{}
-	decode(&d, frames)
-	last := frames[len(frames)-1][0] & 0x7f
-	reload := encodeFrames(strings.Replace(replyJSON, `"s1790000000"`, `"s1790000100"`, 1), (last-1)&0x7f)
-	if reload[0][0]&0x7f != last {
-		t.Fatal("test setup: the first frame should repeat the last counter")
+	first := encodeFrames(strings.Replace(replyJSON, `"seq":7`, `"seq":8`, 1), 5, 0)
+	decodeAll(&d, first[:len(first)-1], now)
+	if lost := d.expire(now.Add(packetIdle + time.Second)); len(lost) != 1 {
+		t.Fatalf("an unfinished packet wasn't reported lost: %d", len(lost))
 	}
-	if p, ok := decode(&d, reload); !ok || p.Session != "s1790000100" {
-		t.Fatalf("packet after a reload: %+v %v", p, ok)
+	if got := decodeAll(&d, encodeFrames(strings.Replace(replyJSON, `"seq":7`, `"seq":9`, 1), 5, 0), now.Add(packetIdle+time.Second)); len(got) != 1 || got[0].Seq != 9 {
+		t.Fatalf("packet after a stale one: %+v", got)
 	}
 }
 
 func TestDecodePacketChecksNonsense(t *testing.T) {
-	frames := encodeFrames(replyJSON, 0)
 	var d frameDecoder
 	var data []byte
-	for _, f := range frames {
-		data = d.add(f)
+	for _, f := range encodeFrames(replyJSON, 0, 0) {
+		if out, _, _ := d.add(f, time.Now()); out != nil {
+			data = out
+		}
 	}
 	data[len(data)-1] ^= 0xff
 	if _, err := decodePacket(data); err == nil {
@@ -182,7 +234,7 @@ func TestOutboxWatchesAddOnsFiles(t *testing.T) {
 	if got := save(addOnsText([frameBytes]byte{40}), files...); len(got) != 0 {
 		t.Fatalf("starting state read as a packet: %+v", got)
 	}
-	frames := encodeFrames(replyJSON, 40)
+	frames := encodeFrames(replyJSON, 40, 0)
 	var got []packet
 	for i, f := range frames {
 		text := addOnsText(f)
@@ -201,61 +253,55 @@ func TestOutboxWatchesAddOnsFiles(t *testing.T) {
 	}
 }
 
+// testdata/frames.txt holds a packet's JSON, then its frames as Transport.lua made them (its blocks, then repair
+// frames), one hex frame a line, then "# top-up" and the repair frames it sent more for a payload 2 blocks short. The
+// app rebuilds the packet with blocks missing from either round only if the Lua rows match the app's.
 func TestRealEncoderFrames(t *testing.T) {
-	f, err := os.Open(filepath.Join("testdata", "frames.txt"))
+	text, err := os.ReadFile(filepath.Join("testdata", "frames.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	lines := bufio.NewScanner(f)
-	lines.Buffer(nil, 1<<20)
-	lines.Scan()
-	want, ok := strings.CutPrefix(lines.Text(), "# ")
-	if !ok {
-		t.Fatal("first line is not the expected JSON")
+	head, rest, _ := strings.Cut(string(text), "\n")
+	firstRound, topUp, cut := strings.Cut(rest, "# top-up")
+	var want packet
+	if !cut || json.Unmarshal([]byte(strings.TrimPrefix(head, "# ")), &want) != nil {
+		t.Fatal("want the packet's JSON, its frames, then # top-up and its frames")
 	}
-	var d frameDecoder
-	var data []byte
-	for lines.Scan() {
-		raw, err := hex.DecodeString(strings.TrimSpace(lines.Text()))
-		if err != nil || len(raw) != frameBytes {
-			t.Fatalf("bad frame line %q", lines.Text())
+	frames := func(lines string) [][frameBytes]byte {
+		var out [][frameBytes]byte
+		for _, line := range strings.Fields(lines) {
+			raw, err := hex.DecodeString(line)
+			if err != nil || len(raw) != frameBytes {
+				t.Fatalf("bad frame line %q", line)
+			}
+			frame, ok := parseFrame([]byte(addOnsText([frameBytes]byte(raw))))
+			if !ok {
+				t.Fatal("frame did not survive AddOns.txt")
+			}
+			out = append(out, frame)
 		}
-		frame, ok := parseFrame([]byte(addOnsText([frameBytes]byte(raw))))
-		if !ok {
-			t.Fatal("frame did not survive AddOns.txt")
+		return out
+	}
+	first := frames(firstRound)
+	n := int(first[0][1])<<4 | int(first[0][2]>>4)
+	// The first and last blocks are missed; the repair frames of either round rebuild them.
+	for name, repairs := range map[string][][frameBytes]byte{"first round": first[n:], "top-up": frames(topUp)} {
+		var d frameDecoder
+		got := decodeAll(&d, slices.Concat(first[1:n-1], repairs), time.Now())
+		if len(got) != 1 || got[0].Rebuilt != 2 {
+			t.Fatalf("the %s's repair frames didn't rebuild the first and last blocks: %+v", name, got)
 		}
-		if out := d.add(frame); out != nil {
-			data = out
+		if got[0].Rebuilt = 0; !reflect.DeepEqual(got[0], want) {
+			t.Fatalf("the %s rebuilt %+v, want %+v", name, got[0], want)
 		}
-	}
-	if data == nil {
-		t.Fatal("frames did not complete a packet")
-	}
-	r, err := zlib.NewReader(bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gotJSON, wantJSON any
-	json.Unmarshal(body, &gotJSON)
-	json.Unmarshal([]byte(want), &wantJSON)
-	if !reflect.DeepEqual(gotJSON, wantJSON) {
-		t.Fatalf("decoded %s\nwant %s", body, want)
-	}
-	p, err := decodePacket(data)
-	if err != nil || p.Type == "" || p.Seq < 1 {
-		t.Fatalf("decodePacket: %+v %v", p, err)
 	}
 }
 
-func TestOutboxRescanRecoversAMissedNotification(t *testing.T) {
+// A lost notification loses only the frame it was for: the repair frames that follow rebuild it.
+func TestOutboxRecoversAMissedNotification(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "AddOns.txt")
-	now := time.Now()
+	now := time.Unix(1790000000, 0)
 	o := newOutbox(dir)
 	os.WriteFile(path, []byte(addOnsText([frameBytes]byte{})), 0o600)
 	if err := o.scan(now); err != nil {
@@ -263,29 +309,27 @@ func TestOutboxRescanRecoversAMissedNotification(t *testing.T) {
 	}
 	o.poll(now)
 	o.poll(now.Add(settleFor))
-	frames := encodeFrames(replyJSON, 0)
+	frames := encodeFrames(replyJSON, 0, 20)
+	missed := len(frames) - 21
+	var got []packet
 	for i, frame := range frames {
-		now = now.Add(time.Second)
+		now = now.Add(40 * time.Millisecond)
 		if err := os.WriteFile(path, []byte(addOnsText(frame)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chtimes(path, now, now); err != nil {
 			t.Fatal(err)
 		}
-		if i < len(frames)-1 {
+		if i != missed {
 			o.files[path].pending = true
 		}
-		if len(o.poll(now))+len(o.poll(now.Add(settleFor))) != 0 {
-			t.Fatal("received a packet before rescanning the missed final frame")
+		got = append(got, o.poll(now)...)
+		if got = append(got, o.poll(now.Add(settleFor))...); i <= missed && len(got) != 0 {
+			t.Fatal("read a packet with a block missing")
 		}
 	}
-	now = now.Add(rescanEvery)
-	if err := o.scan(now); err != nil {
-		t.Fatal(err)
-	}
-	o.poll(now)
-	if got := o.poll(now.Add(settleFor)); len(got) != 1 || got[0].Seq != 7 {
-		t.Fatalf("rescan lost the packet: %+v", got)
+	if len(got) != 1 || got[0].Seq != 7 || got[0].Rebuilt != 1 {
+		t.Fatalf("the repair frames didn't rebuild the missed block: %+v", got)
 	}
 }
 
@@ -347,7 +391,7 @@ func TestFilesystemNotificationsDeliverFramesAndCancel(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan error, 1)
 			raw, out := make(chan packet, 1), make(chan packet, 1)
-			go func() { done <- watchOutbox(ctx, dir, raw) }()
+			go func() { done <- watchOutbox(ctx, dir, raw, nil) }()
 			go s.deliver(ctx, raw, out)
 			t.Cleanup(cancel)
 			time.Sleep(10 * settleFor)
@@ -368,7 +412,8 @@ func TestFilesystemNotificationsDeliverFramesAndCancel(t *testing.T) {
 				}
 				time.Sleep(10 * settleFor)
 			}
-			for _, frame := range encodeFrames(replyJSON, 0) {
+			at := strings.Replace(replyJSON, "1790000000,", fmt.Sprint(time.Now().Unix(), ","), 1)
+			for _, frame := range encodeFrames(at, 0, 0) {
 				data := []byte(addOnsText(frame))
 				var err error
 				if tc.gap {
@@ -413,8 +458,8 @@ func TestFilesystemNotificationsDeliverFramesAndCancel(t *testing.T) {
 	}
 }
 
-// On a first run, AddOns.txt has no bit lines yet, or WoW writes it only after the app starts. The addon's first
-// packet, its hello, is then new and the app must read it.
+// On a first run, AddOns.txt has no bit lines yet, or WoW writes it only after the app starts. The app takes the first
+// frame it reads from a file as an old one, so the addon's first packet, its hello, arrives through its repair frames.
 func TestOutboxReadsTheFirstPacketOfAFirstRun(t *testing.T) {
 	dir := t.TempDir()
 	before := filepath.Join(dir, "ACCOUNT", "AddOns.txt")
@@ -444,11 +489,107 @@ func TestOutboxReadsTheFirstPacketOfAFirstRun(t *testing.T) {
 	for i, path := range []string{before, after} {
 		seq := i + 1
 		var got []packet
-		for _, f := range encodeFrames(strings.Replace(replyJSON, `"seq":7`, fmt.Sprintf(`"seq":%d`, seq), 1), 90) {
+		for _, f := range encodeFrames(strings.Replace(replyJSON, `"seq":7`, fmt.Sprintf(`"seq":%d`, seq), 1), 90, 12) {
 			got = append(got, read(path, addOnsText(f))...)
 		}
-		if len(got) != 1 || got[0].Seq != float64(seq) {
+		if len(got) != 1 || got[0].Seq != float64(seq) || got[0].Rebuilt != 1 {
 			t.Fatalf("%s: the first packet was not read: %+v", path, got)
 		}
+	}
+}
+
+// The app tells the addon which packets it is still short of, and by how many blocks, so the addon can top them up.
+func TestOutboxReportsWhatItIsShortOf(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "AddOns.txt")
+	now := time.Unix(1790000000, 0)
+	o := newOutbox(dir)
+	var reports [][][3]int
+	o.onShort = func(short [][3]int) { reports = append(reports, short) }
+	write := func(frame [frameBytes]byte) []packet {
+		now = now.Add(40 * time.Millisecond)
+		os.WriteFile(path, []byte(addOnsText(frame)), 0o600)
+		os.Chtimes(path, now, now)
+		if err := o.scan(now); err != nil {
+			t.Fatal(err)
+		}
+		got := append(o.poll(now), o.poll(now.Add(settleFor))...)
+		o.reportShort(now)
+		return got
+	}
+	write([frameBytes]byte{})
+	frames := encodeFrames(longReply(1, 300), 9, 20)
+	n := int(frames[0][1])<<4 | int(frames[0][2]>>4)
+	for _, f := range frames[:n-2] {
+		write(f)
+	}
+	if last := reports[len(reports)-1]; len(last) != 1 || last[0] != [3]int{9, n, 2} {
+		t.Fatalf("want 2 blocks short of tag 9, got %v", last)
+	}
+	var got []packet
+	for _, f := range frames[n:] {
+		got = append(got, write(f)...)
+	}
+	if len(got) != 1 || got[0].Rebuilt != 2 || len(reports[len(reports)-1]) != 0 {
+		t.Fatalf("the top-up didn't finish the packet and clear the report: %+v %v", got, reports[len(reports)-1])
+	}
+
+	// Rescans of the idle file re-read its last frame: no new packet starts and nothing reads as short or lost.
+	for range 3 {
+		now = now.Add(rescanEvery)
+		if err := o.scan(now); err != nil {
+			t.Fatal(err)
+		}
+		o.poll(now)
+		o.poll(now.Add(settleFor))
+		o.reportShort(now)
+		if packets := len(o.accounts["AddOns.txt"].packets); packets != 0 || len(o.shortfall) != 0 {
+			t.Fatalf("a re-read started %d packets, short %v", packets, o.shortfall)
+		}
+	}
+}
+
+// One save writes the same frame to each character's AddOns.txt, so a frame the app misses in one file it can read
+// in another, and it needs no repair frame for it.
+func TestOutboxReadsAFrameFromAnyFile(t *testing.T) {
+	dir := t.TempDir()
+	paths := []string{filepath.Join(dir, "ACCOUNT", "AddOns.txt"), filepath.Join(dir, "ACCOUNT", "Realm", "Char", "AddOns.txt")}
+	now := time.Unix(1790000000, 0)
+	o := newOutbox(dir)
+	write := func(path string, frame [frameBytes]byte) []packet {
+		now = now.Add(40 * time.Millisecond)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		os.WriteFile(path, []byte(addOnsText(frame)), 0o600)
+		os.Chtimes(path, now, now)
+		if err := o.scan(now); err != nil {
+			t.Fatal(err)
+		}
+		return append(o.poll(now), o.poll(now.Add(settleFor))...)
+	}
+	for _, path := range paths {
+		write(path, [frameBytes]byte{})
+	}
+	var got []packet
+	for i, f := range encodeFrames(longReply(1, 300), 9, 0) {
+		got = append(got, write(paths[i%2], f)...)
+	}
+	if len(got) != 1 || got[0].Rebuilt != 0 {
+		t.Fatalf("frames split across two files didn't rebuild the packet as they are: %+v", got)
+	}
+}
+
+// After a Reload UI, a new packet can reuse a finished one's tag and size; its frames don't fit the finished packet.
+func TestFrameDecoderTellsANewPacketWithAFinishedOnesTag(t *testing.T) {
+	now := time.Unix(1790000000, 0)
+	first := encodeFrames(strings.Replace(replyJSON, `"seq":7`, `"seq":1`, 1), 4, 3)
+	second := encodeFrames(strings.Replace(replyJSON, `"s1790000000","seq":7`, `"s1790000999","seq":1`, 1), 4, 3)
+	if first[0][1] != second[0][1] || first[0][2]>>4 != second[0][2]>>4 {
+		t.Fatal("test setup: the two packets should have the same block count")
+	}
+	var d frameDecoder
+	got := decodeAll(&d, first, now)
+	got = append(got, decodeAll(&d, second, now.Add(time.Second))...)
+	if len(got) != 2 || got[1].Session != "s1790000999" {
+		t.Fatalf("the second packet was swallowed: %+v", got)
 	}
 }

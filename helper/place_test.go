@@ -13,6 +13,9 @@ import (
 // A first open from the download folder moves the app to the folder for apps, points Run with WoW at the moved
 // copy, and the moved copy removes the one it came from.
 func TestFirstOpenMovesTheAppAndItsLoginItem(t *testing.T) {
+	if !autoPlaceApp {
+		t.Skip("macOS distributes via drag-to-Applications .dmg instead of self-moving out of Downloads")
+	}
 	root := t.TempDir()
 	useTestHome(t, root)
 	homes := testHomes(t, root)
@@ -43,8 +46,10 @@ func TestFirstOpenMovesTheAppAndItsLoginItem(t *testing.T) {
 	if quarantined(t, exe) {
 		t.Fatal("the moved app is still quarantined, so macOS would open it from a random read-only folder")
 	}
-	if got := loginItemTarget(t); got != exe {
-		t.Fatalf("Run with WoW starts %q, want %q", got, exe)
+	if autostartSupported {
+		if got := loginItemTarget(t); got != exe {
+			t.Fatalf("Run with WoW starts %q, want %q", got, exe)
+		}
 	}
 	checkShortcut(t, exe)
 	if left := stagesLeft(t, exe); len(left) != 0 {
@@ -63,6 +68,9 @@ func TestFirstOpenMovesTheAppAndItsLoginItem(t *testing.T) {
 }
 
 func TestDeclinedMoveIsNotAskedAgain(t *testing.T) {
+	if !autoPlaceApp {
+		t.Skip("macOS distributes via drag-to-Applications .dmg instead of self-moving out of Downloads")
+	}
 	root := t.TempDir()
 	useTestHome(t, root)
 	if err := os.MkdirAll(configDir(), 0o700); err != nil {
@@ -93,6 +101,9 @@ func TestDeclinedMoveIsNotAskedAgain(t *testing.T) {
 
 // After an update replaces the app, the Run with WoW watcher hands over to the new version.
 func TestWatcherRestartsAfterAnUpdate(t *testing.T) {
+	if !autostartSupported {
+		t.Skip("Run with WoW watcher is paused on macOS until LLC Developer ID cert is active")
+	}
 	root := t.TempDir()
 	useTestHome(t, root)
 	if err := os.MkdirAll(configDir(), 0o700); err != nil {

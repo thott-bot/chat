@@ -84,6 +84,17 @@ func openURL(url string) {
 	}
 }
 
+func copyToClipboard(text string) error {
+	cmd := exec.Command("pbcopy")
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run()
+}
+
+// Temporarily off on macOS while signing with an individual Developer ID, because macOS shows the
+// certificate's developer name in Background Items notifications for LaunchAgents. Flip back to true
+// once the Apple Developer account converts to the LLC (see docs/cleanup-ledger.md).
+const autostartSupported = false
+
 func launchAgentPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Library", "LaunchAgents", "bot.thott.chat.plist")
@@ -153,7 +164,14 @@ func lookUpInstalled(name string) string {
 		}
 	}
 	home, _ := os.UserHomeDir()
-	for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin", filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin")} {
+	for _, dir := range []string{
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".npm-global", "bin"),
+		filepath.Join(home, ".bun", "bin"),
+		filepath.Join(home, ".volta", "bin"),
+	} {
 		if p := filepath.Join(dir, name); isFile(p) {
 			return p
 		}

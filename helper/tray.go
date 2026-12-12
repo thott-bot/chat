@@ -2,6 +2,7 @@ package main
 
 import (
 	_ "embed"
+	"runtime"
 
 	"fyne.io/systray"
 )
@@ -19,10 +20,10 @@ var (
 
 func (a *app) trayReady() {
 	systray.SetTemplateIcon(trayTemplate, trayIcon)
-	systray.SetTooltip("thott.bot chat")
+	systray.SetTooltip("thott.bot")
 
 	// The tray library cannot remove an item's icon, so a status that needs the player has its own item.
-	status := systray.AddMenuItem("Waiting for World of Warcraft", "")
+	status := systray.AddMenuItem("Waiting for WoW", "")
 	status.Disable()
 	alert := systray.AddMenuItem("", "")
 	alert.SetTemplateIcon(warningTemplate, warningIcon)
@@ -31,12 +32,16 @@ func (a *app) trayReady() {
 	detail := systray.AddMenuItem("", "")
 	detail.Disable()
 	detail.Hide()
-	installCodex := systray.AddMenuItem("Install Codex CLI…", "")
+	installCodex := systray.AddMenuItem("Install the Codex CLI…", "")
 	installCodex.Hide()
-	installClaude := systray.AddMenuItem("Install Claude Code CLI…", "")
+	installClaude := systray.AddMenuItem("Install the Claude Code CLI…", "")
 	installClaude.Hide()
-	systray.AddSeparator()
-	runWith := systray.AddMenuItemCheckbox("Run with WoW", "Open thott.bot chat when World of Warcraft starts, and quit when it quits", a.view().runWithWoW)
+	openApp := systray.AddMenuItem("Open thott.bot App", "Open status and settings in your browser")
+	var runWith *systray.MenuItem
+	if autostartSupported {
+		systray.AddSeparator()
+		runWith = systray.AddMenuItemCheckbox("Run with WoW", "Starts the thott.bot app when WoW Forever opens and quits when it closes", a.view().runWithWoW)
+	}
 	choose := systray.AddMenuItem("Choose WoW Folder…", "")
 	choose.Hide()
 	systray.AddSeparator()
@@ -44,7 +49,11 @@ func (a *app) trayReady() {
 	update.Hide()
 	check := systray.AddMenuItem("Check for Updates…", "")
 	github := systray.AddMenuItem("Source on GitHub", "")
-	quit := systray.AddMenuItem("Quit thott.bot chat", "")
+	quitLabel := "Quit thott.bot App"
+	if runtime.GOOS == "windows" {
+		quitLabel = "Exit thott.bot App"
+	}
+	quit := systray.AddMenuItem(quitLabel, "")
 
 	a.mu.Lock()
 	a.show = func(v trayView) {
@@ -71,26 +80,41 @@ func (a *app) trayReady() {
 		} else {
 			check.Disable()
 		}
-		if v.runWithWoW {
-			runWith.Check()
-		} else {
-			runWith.Uncheck()
+		if runWith != nil {
+			if v.runWithWoW {
+				runWith.Check()
+			} else {
+				runWith.Uncheck()
+			}
 		}
 	}
-	runWithWoW := a.settings.RunWithWoW
+	runWithWoW := autostartSupported && a.settings.RunWithWoW
 	a.mu.Unlock()
 
+	if !autostartSupported {
+		// Remove any stale login item from older builds so macOS doesn't surface a Background Items banner.
+		_ = setAutostart(false, "")
+	}
 	if runWithWoW && !a.fromWatch {
 		a.startWatcher()
+	}
+	if !a.fromWatch {
+		go a.openUI()
 	}
 	go a.loop()
 	go a.checkUpdates()
 
+	var runWithCh <-chan struct{}
+	if runWith != nil {
+		runWithCh = runWith.ClickedCh
+	}
 	for {
 		select {
 		case <-a.ctx.Done():
 			return
-		case <-runWith.ClickedCh:
+		case <-openApp.ClickedCh:
+			go a.openUI()
+		case <-runWithCh:
 			a.setRunWithWoW(!a.view().runWithWoW)
 		case <-choose.ClickedCh:
 			go a.chooseFolder()
@@ -121,11 +145,11 @@ func (a *app) trayReady() {
 func updateTitle(v trayView) string {
 	switch v.updating {
 	case updateDownloading:
-		return "Downloading thott.bot chat " + v.update + "…"
+		return "Downloading thott.bot " + v.update + "…"
 	case updateReady:
 		return "Install " + v.update + " and Restart"
 	case updateInstalling:
-		return "Installing thott.bot chat " + v.update + "…"
+		return "Installing thott.bot " + v.update + "…"
 	default:
 		return "Update Failed: Download " + v.update + " from GitHub…"
 	}

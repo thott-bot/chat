@@ -19,6 +19,9 @@ func TestMain(m *testing.M) {
 	case "claude":
 		fakeClaude()
 		os.Exit(0)
+	case "acp":
+		fakeACP()
+		os.Exit(0)
 	case "codex":
 		if strings.Join(os.Args[1:], " ") == "auth status" {
 			fmt.Print(`{"loggedIn":true}`)

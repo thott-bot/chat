@@ -21,11 +21,11 @@ func TestTranslocatedAppFindsWhereItWasUnzipped(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(appExe(app)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	copyTestProcess(t, filepath.Dir(appExe(app)), "thott.bot chat")
+	copyTestProcess(t, filepath.Dir(appExe(app)), "thott.bot")
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>bot.thott.chat.test</string>
-<key>CFBundleExecutable</key><string>thott.bot chat</string>
+<key>CFBundleExecutable</key><string>thott.bot</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 </dict></plist>`

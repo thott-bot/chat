@@ -32,25 +32,42 @@ jobs:
       - name: Addon smoke test
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y lua5.1 && lua5.1 test/run.lua
-      - name: Build thott.bot chat.exe
+      - name: Build standalone addon zip
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p addon-pkg
+          cp -r thott-bot-chat addon-pkg/thott-bot-chat
+          cp LICENSE addon-pkg/thott-bot-chat/LICENSE
+          (cd addon-pkg && zip -r ../thott-bot-chat-addon.zip thott-bot-chat)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: runner.os == 'Linux'
+        with:
+          name: addon
+          path: thott-bot-chat-addon.zip
+      - name: Build thott.bot.exe
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME -replace '^v', ''
           windres -I helper -i helper/windows.rc -O coff -o helper/resource_windows_amd64.syso
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$version" -o "thott.bot chat.exe" ./helper
+          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$version" -o "thott.bot.exe" ./helper
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go mod download
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go run ./tools/notices third-party-notices.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -LiteralPath "thott.bot.exe", LICENSE, third-party-notices.txt -DestinationPath thott.bot-Windows.zip
+          # Temporary v1 auto-update bridge for existing thott.bot chat installs (docs/cleanup-ledger.md).
+          Copy-Item "thott.bot.exe" "thott.bot chat.exe"
           Compress-Archive -LiteralPath "thott.bot chat.exe", LICENSE, third-party-notices.txt -DestinationPath thott.bot-chat-Windows.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: runner.os == 'Windows'
         with:
           name: windows
-          path: thott.bot-chat-Windows.zip
+          path: |
+            thott.bot-Windows.zip
+            thott.bot-chat-Windows.zip
 
   macos:
     needs: check
@@ -63,32 +80,38 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: Build thott.bot chat.app
+      - name: Build thott.bot.app
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           for arch in arm64 amd64; do
-            CGO_ENABLED=1 GOOS=darwin GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "thott-bot-chat-$arch" ./helper
+            CGO_ENABLED=1 GOOS=darwin GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "thott-bot-$arch" ./helper
           done
-          APP="thott.bot chat.app/Contents"
-          mkdir -p "$APP/MacOS" "$APP/Resources" AppIcon.iconset
-          lipo -create -output "$APP/MacOS/thott.bot chat" thott-bot-chat-arm64 thott-bot-chat-amd64
+          mkdir -p AppIcon.iconset
           for size in 16 32 128 256 512; do
             sips -z $size $size helper/assets/app-icon.png --out "AppIcon.iconset/icon_${size}x${size}.png"
             sips -z $((size * 2)) $((size * 2)) helper/assets/app-icon.png --out "AppIcon.iconset/icon_${size}x${size}@2x.png"
           done
-          iconutil -c icns AppIcon.iconset -o "$APP/Resources/AppIcon.icns"
-          cp LICENSE "$APP/Resources/LICENSE"
+          iconutil -c icns AppIcon.iconset -o AppIcon.icns
           go mod download
-          go run ./tools/notices "$APP/Resources/third-party-notices.txt"
-          cat > "$APP/Info.plist" <<EOF
+          go run ./tools/notices third-party-notices.txt
+          make_bundle() {
+            BUNDLE="$1"
+            BIN="$2"
+            APP="$BUNDLE/Contents"
+            mkdir -p "$APP/MacOS" "$APP/Resources"
+            lipo -create -output "$APP/MacOS/$BIN" thott-bot-arm64 thott-bot-amd64
+            cp AppIcon.icns "$APP/Resources/AppIcon.icns"
+            cp LICENSE "$APP/Resources/LICENSE"
+            cp third-party-notices.txt "$APP/Resources/third-party-notices.txt"
+            cat > "$APP/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
           	<key>CFBundleIdentifier</key><string>bot.thott.chat</string>
-          	<key>CFBundleName</key><string>thott.bot chat</string>
-          	<key>CFBundleDisplayName</key><string>thott.bot chat</string>
-          	<key>CFBundleExecutable</key><string>thott.bot chat</string>
+          	<key>CFBundleName</key><string>$BIN</string>
+          	<key>CFBundleDisplayName</key><string>$BIN</string>
+          	<key>CFBundleExecutable</key><string>$BIN</string>
           	<key>CFBundleIconFile</key><string>AppIcon</string>
           	<key>CFBundlePackageType</key><string>APPL</string>
           	<key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -99,15 +122,67 @@ jobs:
           </dict>
           </plist>
           EOF
-          plutil -lint "$APP/Info.plist"
-          lipo -info "$APP/MacOS/thott.bot chat"
-          # An ad-hoc signature seals the whole bundle, so Gatekeeper sees one consistent app. It needs no identity.
-          codesign --force --deep -s - "thott.bot chat.app"
+            plutil -lint "$APP/Info.plist"
+          }
+          make_bundle "thott.bot.app" "thott.bot"
+          # Temporary v1 auto-update bridge for existing thott.bot chat installs (docs/cleanup-ledger.md).
+          make_bundle "thott.bot chat.app" "thott.bot chat"
+          lipo -info "thott.bot.app/Contents/MacOS/thott.bot"
+          make_dmg() {
+            rm -rf dmg-root thott.bot-macOS.dmg
+            mkdir -p dmg-root
+            cp -R "thott.bot.app" dmg-root/
+            ln -s /Applications dmg-root/Applications
+            hdiutil create -volname "thott.bot" -srcfolder dmg-root -ov -format UDZO thott.bot-macOS.dmg
+            rm -rf dmg-root
+          }
+          if [ -n "${MACOS_CERT_P12:-}" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -base64 24)"
+            echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            codesign --force --deep --options runtime --timestamp --keychain "$KEYCHAIN_PATH" -s "$MACOS_SIGN_IDENTITY" "thott.bot.app"
+            codesign --verify --deep --strict --verbose=2 "thott.bot.app"
+            codesign --force --deep --options runtime --timestamp --keychain "$KEYCHAIN_PATH" -s "$MACOS_SIGN_IDENTITY" "thott.bot chat.app"
+            codesign --verify --deep --strict --verbose=2 "thott.bot chat.app"
+            make_dmg
+            codesign --force --timestamp --keychain "$KEYCHAIN_PATH" -s "$MACOS_SIGN_IDENTITY" thott.bot-macOS.dmg
+            xcrun notarytool submit thott.bot-macOS.dmg --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+            xcrun stapler staple "thott.bot.app"
+            xcrun stapler staple thott.bot-macOS.dmg
+            ditto -c -k --keepParent "thott.bot chat.app" thott.bot-chat-macOS.zip
+            xcrun notarytool submit thott.bot-chat-macOS.zip --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+            xcrun stapler staple "thott.bot chat.app"
+            spctl --assess --type execute -vv "thott.bot.app"
+            rm -f "$RUNNER_TEMP/cert.p12"
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          else
+            # An ad-hoc signature seals the whole bundle when no Developer ID secrets are configured.
+            codesign --force --deep -s - "thott.bot.app"
+            codesign --force --deep -s - "thott.bot chat.app"
+            make_dmg
+          fi
+          ditto -c -k --keepParent "thott.bot.app" thott.bot-macOS.zip
           ditto -c -k --keepParent "thott.bot chat.app" thott.bot-chat-macOS.zip
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos
-          path: thott.bot-chat-macOS.zip
+          path: |
+            thott.bot-macOS.dmg
+            thott.bot-macOS.zip
+            thott.bot-chat-macOS.zip
 
   release:
     needs: [check, macos]
@@ -125,14 +200,32 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: |
+            dist/thott.bot-macOS.dmg
+            dist/thott.bot-macOS.zip
+            dist/thott.bot-Windows.zip
             dist/thott.bot-chat-macOS.zip
             dist/thott.bot-chat-Windows.zip
+            dist/thott-bot-chat-addon.zip
       - name: Publish the release
         working-directory: dist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          sha256sum thott.bot-chat-macOS.zip thott.bot-chat-Windows.zip > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" thott.bot-chat-macOS.zip thott.bot-chat-Windows.zip SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --title "thott.bot chat ${GITHUB_REF_NAME#v}" \
-            --notes "Unzip it and open thott.bot chat, which lives in the menu bar on a Mac or the system tray on Windows."
+          sha256sum thott.bot-macOS.dmg thott.bot-macOS.zip thott.bot-Windows.zip thott.bot-chat-macOS.zip thott.bot-chat-Windows.zip thott-bot-chat-addon.zip > SHA256SUMS
+          cat > RELEASE_NOTES.md <<'NOTES'
+          ## What's New in thott.bot
+
+          - **Live Character Sync:** Syncs your equipped gear, talents, bags, bank, mailbox, active auctions, gold, quests, professions, and raid lockouts while you play so ChatGPT, Claude, or any connected AI sees your live character without waiting for logouts.
+          - **Live Auction House Tooltips:** Hover any item for buyout price, stack total, listed count, 24h/7d price history, vendor-beats-AH alerts, and disenchant value across every WoW Forever auction house with zero manual scanning.
+          - **Any ACP-Compatible AI CLI (Optional In-Game Chat):** Turn on In-Game Chat (`/tb`) to chat with Codex, Claude Code, Hermes, Gemini, Copilot, OpenCode, Goose, Kiro, Cline, Droid, or any ACP-compatible CLI with zero screen reading, zero memory reading, and zero `/reload`.
+          - **Speed, Stability & Polish:** Rebuilt companion app UI, native Apple-signed and notarized macOS `.dmg`, faster sync and price refreshes, cleaner tooltips with native coin icons, and mid-thread model/effort switching.
+
+          ### Install & Upgrade
+          - **macOS (Apple-signed & notarized):** Open `thott.bot-macOS.dmg` and drag `thott.bot` to Applications.
+          - **Windows:** Unzip `thott.bot-Windows.zip` and open `thott.bot.exe`.
+          - **CurseForge / Standalone Addon:** `thott-bot-chat-addon.zip`.
+          - **Existing `thott.bot chat` users:** Your app updates to this release automatically.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" thott.bot-macOS.dmg thott.bot-macOS.zip thott.bot-Windows.zip thott.bot-chat-macOS.zip thott.bot-chat-Windows.zip thott-bot-chat-addon.zip SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "thott.bot ${GITHUB_REF_NAME#v}" \
+            --notes-file RELEASE_NOTES.md

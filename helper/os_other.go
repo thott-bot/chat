@@ -23,6 +23,10 @@ func openURL(url string) {
 	}
 }
 
+const autostartSupported = false
+
 func setAutostart(bool, string) error { return errors.ErrUnsupported }
 
 func findInstalledOS(string) string { return "" }
+
+func copyToClipboard(string) error { return errors.ErrUnsupported }

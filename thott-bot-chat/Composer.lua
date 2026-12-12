@@ -55,6 +55,12 @@ function Composer.Build(parent, handlers)
     local about = Kit.Text(frame, "t-meta", "ink-3")
     about:SetPoint("RIGHT", choice, "RIGHT")
     about:SetWordWrap(false)
+    local aboutHit = CreateFrame("Button", nil, frame)
+    aboutHit:SetPoint("TOPLEFT", about, "TOPLEFT", -2, 2)
+    aboutHit:SetPoint("BOTTOMRIGHT", about, "BOTTOMRIGHT", 2, -2)
+    aboutHit:SetScript("OnEnter", function() Kit.Paint(about, "ink-2") end)
+    aboutHit:SetScript("OnLeave", function() Kit.Paint(about, "ink-3") end)
+    aboutHit:SetScript("OnClick", handlers.choice)
 
     local function fit()
         local left = Kit.space["space-1"] + Kit.space["space-2"] + context.text:GetUnboundedStringWidth()
@@ -68,11 +74,27 @@ function Composer.Build(parent, handlers)
     end
     frame:SetScript("OnSizeChanged", fit)
 
-    local refit = false
+    local refit, focused = false, false
     local function resize()
         local height = math.max(body.size, math.min(LINES * body.line - (body.line - body.size), edit:GetHeight()))
         field:SetHeight(height + 2 * inset)
         frame:SetHeight(1 + pad + field:GetHeight() + 2 * Kit.space["space-2"] + Kit.space["space-4"])
+    end
+
+    local function onUpdate(self, elapsed)
+        if refit then
+            refit = false
+            resize()
+        end
+        if focused then
+            ScrollingEdit_OnUpdate(self, elapsed, scroll)
+        else
+            self:SetScript("OnUpdate", nil)
+        end
+    end
+
+    local function wakeEdit()
+        edit:SetScript("OnUpdate", onUpdate)
     end
 
     local function submit()
@@ -88,14 +110,10 @@ function Composer.Build(parent, handlers)
         send:SetEnabled(frame.enabled and strtrim(self:GetText()) ~= "")
     end)
     edit:SetScript("OnCursorChanged", ScrollingEdit_OnCursorChanged)
-    edit:SetScript("OnUpdate", function(self, elapsed)
-        if refit then
-            refit = false
-            resize()
-        end
-        ScrollingEdit_OnUpdate(self, elapsed, scroll)
+    edit:SetScript("OnSizeChanged", function()
+        refit = true
+        wakeEdit()
     end)
-    edit:SetScript("OnSizeChanged", function() refit = true end)
     edit:SetScript("OnEnterPressed", function(self)
         if IsShiftKeyDown() then
             self:Insert("\n")
@@ -105,11 +123,14 @@ function Composer.Build(parent, handlers)
     end)
     edit:SetScript("OnEscapePressed", edit.ClearFocus)
     edit:SetScript("OnEditFocusGained", function()
+        focused = true
+        wakeEdit()
         for _, edge in ipairs(field.edges) do
             Kit.Paint(edge, "accent")
         end
     end)
     edit:SetScript("OnEditFocusLost", function()
+        focused = false
         for _, edge in ipairs(field.edges) do
             Kit.Paint(edge, "edge")
         end
@@ -128,6 +149,7 @@ function Composer.Build(parent, handlers)
             choice.text:SetText(state.choice)
         end
         about:SetShown(state.about ~= nil)
+        aboutHit:SetShown(state.about ~= nil)
         about:SetText(state.about or "")
         fit()
     end
@@ -142,7 +164,25 @@ function Composer.Build(parent, handlers)
         edit:SetFocus()
     end
 
-    frame.context, frame.choice, frame.about = context, choice, about
+    function frame:InsertLink(link)
+        if not focused or not self.enabled or type(link) ~= "string" then
+            return false
+        end
+        local kind, id, name = link:match("|H(%a+):(%d+)[^|]*|h%[([^%]]+)%]|h")
+        if kind and id and name then
+            edit:Insert(string.format("[%s](%s:%s)", name, kind, id))
+            return true
+        end
+        return false
+    end
+
+    if hooksecurefunc and ChatEdit_InsertLink then
+        hooksecurefunc("ChatEdit_InsertLink", function(link)
+            frame:InsertLink(link)
+        end)
+    end
+
+    frame.context, frame.choice, frame.about, frame.aboutHit = context, choice, about, aboutHit
     resize()
     return frame
 end

@@ -121,6 +121,9 @@ func TestSessionBridgesCodexEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	log, hold, work := filepath.Join(t.TempDir(), "codex.log"), filepath.Join(t.TempDir(), "hold"), filepath.Join(home, "ManaBar")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	open := filepath.Join(t.TempDir(), "open")
 	t.Setenv("CODEX_OPEN", open)
 	t.Setenv("THOTT_BOT_CHAT_TEST_MODE", "codex")
@@ -160,18 +163,18 @@ func TestSessionBridgesCodexEndToEnd(t *testing.T) {
 		return p
 	}
 
-	var counter byte
 	send := func(p packet) {
 		t.Helper()
+		// The app reads only packets sent since it started.
+		p.At += float64(time.Now().Unix() - 1790000000)
 		data, err := json.Marshal(p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, frame := range encodeFrames(string(data), counter) {
+		for _, frame := range encodeFrames(string(data), byte(p.Seq), 0) {
 			if err := os.WriteFile(addOns, []byte(addOnsText(frame)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			counter = frame[0] & 0x7f
 			time.Sleep(40 * time.Millisecond)
 		}
 	}
@@ -273,8 +276,12 @@ func TestPayloadSaysStartingUntilThreadsAndClaudeLand(t *testing.T) {
 	s.findAgent = func(name string) string {
 		if name == "claude" {
 			<-claudeAsked
+			return fake
 		}
-		return fake
+		if name == "codex" {
+			return fake
+		}
+		return ""
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -393,5 +400,164 @@ func TestCreatesRunOnlyInOfferedFoldersAndModels(t *testing.T) {
 	s.mu.Unlock()
 	if len(p.Threads) != 1 || p.Threads[0].State != "error" || p.Threads[0].Origin != "s1:3" || !strings.Contains(p.Threads[0].Error, "folder") {
 		t.Fatalf("a refused task should reach the game as an error it adopts: %+v", p.Threads)
+	}
+}
+
+// A packet's repair frames can outlive an app restart; the next app knows from the last payload's acks that it ran.
+func TestRestartedAppSkipsPacketsTheLastOneAcked(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Payload.lua")
+	last := &payloadWriter{path: path}
+	if _, err := last.write(payload{V: protocolVersion, Codex: "offline", Acks: map[string][]int64{"s1": {4, 5}}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s := newSession("", map[string]string{}, func() {})
+	s.writer = &payloadWriter{path: path}
+	s.restoreAcks()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	raw, out := make(chan packet, 2), make(chan packet, 2)
+	go s.deliver(ctx, raw, out)
+	raw <- packet{Type: "reply", Session: "s1", Seq: 5}
+	raw <- packet{Type: "reply", Session: "s1", Seq: 6}
+	if p := <-out; p.Seq != 6 {
+		t.Fatalf("ran a packet the last app had run: %+v", p)
+	}
+	if got := readPayloadFile(t, path).Acks["s1"]; !slices.Equal(got, []int64{4, 5, 6}) {
+		t.Fatalf("acks %v", got)
+	}
+}
+
+func TestOfferedProjectsFiltersMissingAndTempDirs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	realDir := filepath.Join(home, "my-project")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(home, "deleted-project")
+	s := newSession("", map[string]string{}, func() {})
+	s.claudePath = "/bin/echo"
+	s.upsert(cxThread{ID: "t1", Cwd: missingDir, Status: cxStatus{Type: "idle"}})
+	s.upsert(cxThread{ID: "t2", Cwd: "/tmp", Status: cxStatus{Type: "idle"}})
+	s.upsert(cxThread{ID: "t3", Cwd: realDir, Status: cxStatus{Type: "idle"}})
+	s.order = []string{"t1", "t2", "t3"}
+	got := s.offeredProjects()
+	if len(got) != 1 || got[0].Cwd != realDir {
+		t.Fatalf("offeredProjects = %+v, want only %s", got, realDir)
+	}
+}
+
+func TestClaudeErrorNotDuplicatedAsAssistantTurn(t *testing.T) {
+	s := newSession("", map[string]string{}, func() {})
+	th := &claudeThread{ID: "c1", Cwd: t.TempDir()}
+	r := &claudeRun{
+		agentProcess: agentProcess{stdin: rpcSink(func([]byte) {})},
+		answer:       "Failed to authenticate: OAuth session expired",
+	}
+	s.claudeFinish(th, r, claudeMessage{
+		Type:    "result",
+		IsError: true,
+		Result:  "Failed to authenticate: OAuth session expired",
+	})
+	if th.err != "Failed to authenticate: OAuth session expired" {
+		t.Fatalf("unexpected error: %q", th.err)
+	}
+	if len(th.Turns) != 0 {
+		t.Fatalf("expected error text not to be duplicated as an assistant turn, got %+v", th.Turns)
+	}
+	if !s.claudeRecheck {
+		t.Fatal("expected auth error to schedule claude sign-in recheck")
+	}
+}
+
+func TestParseClaudeInitModelsMarksOverflowAndPicksDefault(t *testing.T) {
+	got := parseClaudeInitModels([]claudeInitModel{
+		{Value: "default", ResolvedModel: "claude-opus-5-5", DisplayName: "Default (recommended)"},
+		{Value: "opus", ResolvedModel: "claude-opus-5-5", DisplayName: "Opus 5.5", SupportsEffort: true, SupportedEffortLevels: []string{"low", "medium", "high"}},
+		{Value: "sonnet", ResolvedModel: "claude-sonnet-5-5", DisplayName: "Sonnet 5.5", SupportsEffort: true, SupportedEffortLevels: []string{"low", "medium", "high"}},
+		{Value: "claude-opus-4-6", ResolvedModel: "claude-opus-4-6", DisplayName: "Opus 4.6", Overflow: true},
+	})
+	if len(got) != 3 || got[0].ID != "claude:opus" || got[0].Label != "Opus 5.5" || !got[0].Default || got[0].Effort != "high" || got[0].Overflow {
+		t.Fatalf("unexpected models: %+v", got)
+	}
+	if got[1].ID != "claude:sonnet" || got[1].Default || got[1].Overflow {
+		t.Fatalf("unexpected second model: %+v", got[1])
+	}
+	if got[2].ID != "claude:claude-opus-4-6" || !got[2].Overflow || got[2].Default {
+		t.Fatalf("unexpected overflow model: %+v", got[2])
+	}
+}
+
+func TestClaudeFirstPartyStatusEvents(t *testing.T) {
+	s := newSession("", map[string]string{}, func() {})
+	th := &claudeThread{ID: "c1", Cwd: t.TempDir()}
+	r := &claudeRun{tools: map[string]claudeToolUse{}}
+	th.run = r
+	s.claudeEvent(th, r, []byte(`{"type":"system","subtype":"status","status":"compacting"}`))
+	if r.activity != "Compacting" {
+		t.Fatalf("system/status = %q, want Compacting", r.activity)
+	}
+	s.claudeEvent(th, r, []byte(`{"type":"system","subtype":"task_summary","summary":"Checking logs"}`))
+	if r.activity != "Checking logs" {
+		t.Fatalf("task_summary = %q, want Checking logs", r.activity)
+	}
+	s.claudeEvent(th, r, []byte(`{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}`))
+	if r.activity != "Writing" {
+		t.Fatalf("content_block_start text = %q, want Writing", r.activity)
+	}
+	s.claudeEvent(th, r, []byte(`{"type":"stream_event","event":{"type":"content_block_stop"}}`))
+	if r.activity != "" {
+		t.Fatalf("content_block_stop should clear Writing, got %q", r.activity)
+	}
+}
+
+func TestCodexItemCompletedClearsActivity(t *testing.T) {
+	s := newSession("", map[string]string{}, func() {})
+	s.upsert(cxThread{ID: "t1", Status: cxStatus{Type: "active"}})
+	s.notify("item/started", json.RawMessage(`{"threadId":"t1","item":{"id":"m1","type":"agentMessage"}}`))
+	if s.threads["t1"].activity != "Writing" {
+		t.Fatalf("expected Writing on agentMessage start, got %q", s.threads["t1"].activity)
+	}
+	s.notify("item/completed", json.RawMessage(`{"threadId":"t1","turnId":"turn1","item":{"id":"m1","type":"agentMessage","text":"One sec"}}`))
+	if s.threads["t1"].activity != "" {
+		t.Fatalf("expected item/completed to clear activity, got %q", s.threads["t1"].activity)
+	}
+}
+
+func TestIsTempProjectFiltersCodexDocsAndWindowsTemp(t *testing.T) {
+	home := t.TempDir()
+	codexAuto := filepath.Join(home, "Documents", "Codex", "2026-12-10", "why")
+	if !isTempProject(codexAuto, home) {
+		t.Fatalf("expected Codex auto folder %q to be filtered", codexAuto)
+	}
+	if !isTempProject("/tmp/scratch", "/workspace/player") {
+		t.Fatal("expected /tmp/scratch to be filtered")
+	}
+	if !isTempProject(filepath.Join(os.TempDir(), "scratch"), "/workspace/player") {
+		t.Fatal("expected os.TempDir() child to be filtered when home is outside temp")
+	}
+}
+
+func TestDefaultSettingsEnableRunWithWoWAndChatWhenCLIFound(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("HOME", cfg)
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("APPDATA", cfg)
+	if s := loadSettings(); !s.RunWithWoW {
+		t.Fatal("expected RunWithWoW to default to true on fresh install")
+	}
+	a := &app{findAgent: func(name string) string {
+		if name == "codex" {
+			return "/usr/local/bin/codex"
+		}
+		return ""
+	}}
+	if !a.chatEnabled(t.TempDir()) {
+		t.Fatal("expected chatEnabled to default to true when a supported CLI is installed")
+	}
+	aNoCLI := &app{findAgent: func(string) string { return "" }}
+	if aNoCLI.chatEnabled(t.TempDir()) {
+		t.Fatal("expected chatEnabled to default to false when no CLI is installed")
 	}
 }

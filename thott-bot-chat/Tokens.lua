@@ -38,6 +38,10 @@ T.Tokens = {
         ["game-epic"] = { 0.6392, 0.2078, 0.9333, 1 },
         ["game-legendary"] = { 1, 0.502, 0, 1 },
         ["game-artifact"] = { 0.902, 0.8, 0.502, 1 },
+        ["quest-impossible"] = { 1, 0.102, 0.102, 1 },
+        ["quest-hard"] = { 1, 0.502, 0.251, 1 },
+        ["quest-fair"] = { 1, 1, 0, 1 },
+        ["quest-easy"] = { 0.251, 0.7529, 0.251, 1 },
     },
     font = {
         ["t-label"] = { file = "PTSansNarrow-Bold.ttf", size = 12, line = 16 },
@@ -68,6 +72,7 @@ T.Tokens = {
         ["control-lg"] = 32,
         ["tap"] = 44,
         ["mark-foot"] = 16,
+        ["card-measure"] = 518,
         ["tip-measure"] = 272,
     },
     motion = {

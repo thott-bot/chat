@@ -5,18 +5,17 @@ local Store = {
     codex = "offline",
     note = "",
     starting = false,
+    syncedAt = 0,
     models = {},
     projects = {},
-    syncedAt = 0,
 }
 T.Store = Store
 
-local ACK_WINDOW = 2
 local RANK = { needs_you = 0, error = 0, active = 1, queued = 1, idle = 2, history = 2 }
 
 local remote, locals, byId = {}, {}, {}
 local outbox, answered, readAt, renamed = {}, {}, {}, {}
-local unacked, sentAt, acked = {}, {}, {}
+local unacked = {}
 local rev
 
 local function index()
@@ -82,23 +81,12 @@ function Store.Track(seq)
     unacked[seq] = true
 end
 
-function Store.Tracked(seq)
-    return unacked[seq] == true
+function Store.Unsettled()
+    return next(unacked) ~= nil
 end
 
-T.On("PacketSent", function(seq)
-    sentAt[seq] = GetTime()
-end)
-
-function Store.Delivery(seq)
-    if T.Transport.Sending(seq) then
-        return "sending"
-    elseif acked[seq] then
-        return "delivered"
-    elseif sentAt[seq] and Store.syncedAt - sentAt[seq] >= ACK_WINDOW then
-        return "failed"
-    end
-    return "sent"
+function Store.Tracked(seq)
+    return unacked[seq] == true
 end
 
 function Store.Turns(thread)
@@ -114,7 +102,7 @@ end
 
 function Store.Pending(thread)
     for _, message in ipairs(outbox[thread.id] or {}) do
-        if Store.Delivery(message.seq) ~= "failed" then
+        if T.Transport.Delivery(message.seq) ~= "failed" then
             return true
         end
     end
@@ -264,16 +252,12 @@ function Store.Apply(data)
     if type(data) ~= "table" then
         return
     end
-    Store.syncedAt = GetTime()
     local initial = not Store.received
     Store.received = true
-    for _, seq in ipairs((data.acks or {})[T.Transport.session] or {}) do
-        acked[seq] = true
-    end
+    T.Transport.Settle((data.acks or {})[T.Transport.session] or {}, data.short, (data.lanes or {})[T.Transport.session])
     for seq in pairs(unacked) do
-        if acked[seq] then
-            unacked[seq], sentAt[seq] = nil, nil
-        elseif Store.Delivery(seq) == "failed" then
+        local delivery = T.Transport.Delivery(seq)
+        if delivery == "delivered" or delivery == "failed" then
             unacked[seq] = nil
         end
     end
@@ -285,7 +269,9 @@ function Store.Apply(data)
     Store.codex = data.codex or "offline"
     Store.note = data.note or ""
     Store.starting = data.starting == true
+    Store.syncedAt = data.syncedAt or 0
     Store.models = data.models or {}
+    Store.signal = data.signal
     Store.projects = data.projects or {}
 
     local before = {}

@@ -22,17 +22,96 @@ end
 
 local make = {}
 
+local function copyAction(parent)
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetHeight(Kit.space["space-4"])
+    btn.glyph = Kit.Glyph(btn, "copy", "ink-3")
+    btn.glyph:SetPoint("LEFT")
+    btn.text = Kit.Text(btn, "t-meta", "ink-3")
+    btn.text:SetPoint("LEFT", btn.glyph, "RIGHT", Kit.space["space-1"], 0)
+    btn.text:SetText("Copy")
+    btn:SetWidth(btn.glyph:GetWidth() + Kit.space["space-1"] + btn.text:GetUnboundedStringWidth())
+    btn:SetAlpha(0)
+    local function paint(over)
+        local shade = btn.copied and "accent" or over and "ink" or "ink-3"
+        btn.glyph:SetInk(shade)
+        Kit.Paint(btn.text, shade)
+    end
+    function btn:SetShownHover(show)
+        self:SetAlpha((show or self.copied or self:IsMouseOver()) and 1 or 0)
+    end
+    function btn:Reset()
+        if self.timer then self.timer:Cancel() self.timer = nil end
+        self.copied = false
+        self.glyph:SetGlyph("copy")
+        self.text:SetText("Copy")
+        self:SetWidth(self.glyph:GetWidth() + Kit.space["space-1"] + self.text:GetUnboundedStringWidth())
+        paint(false)
+        self:SetAlpha(0)
+    end
+    btn:SetScript("OnEnter", function(self)
+        self:SetAlpha(1)
+        paint(true)
+    end)
+    btn:SetScript("OnLeave", function(self)
+        paint(false)
+        self:SetAlpha((self.copied or (self.owner and self.owner:IsMouseOver())) and 1 or 0)
+    end)
+    btn:SetScript("OnClick", function(self)
+        if not self.onCopy or not self.raw then
+            return
+        end
+        if self.onCopy(self.raw) then
+            self.copied = true
+            self.glyph:SetGlyph("check")
+            self.text:SetText("Copied")
+            self:SetWidth(self.glyph:GetWidth() + Kit.space["space-1"] + self.text:GetUnboundedStringWidth())
+            paint(true)
+            self:SetAlpha(1)
+            if self.timer then self.timer:Cancel() end
+            if C_Timer and C_Timer.NewTimer then
+                self.timer = C_Timer.NewTimer(1.5, function()
+                    self.copied = false
+                    self.glyph:SetGlyph("copy")
+                    self.text:SetText("Copy")
+                    self:SetWidth(self.glyph:GetWidth() + Kit.space["space-1"] + self.text:GetUnboundedStringWidth())
+                    paint(self:IsMouseOver())
+                    self:SetAlpha((self:IsMouseOver() or (self.owner and self.owner:IsMouseOver())) and 1 or 0)
+                end)
+            end
+        end
+    end)
+    return btn
+end
+
 function make.user(child)
     local block = CreateFrame("Frame", nil, child)
+    block:EnableMouse(true)
     block.bubble = Kit.Panel(CreateFrame("Frame", nil, block), "surface-3")
     block.bubble:SetPoint("TOPRIGHT")
     block.text = Kit.Text(block.bubble, "t-body", "ink")
+    block.copy = copyAction(block)
+    block.copy.owner = block
+    block.copy:SetPoint("TOPRIGHT", block.bubble, "BOTTOMRIGHT", 0, -Kit.space["space-1"])
+    block:SetScript("OnEnter", function(self) self.copy:SetShownHover(true) end)
+    block:SetScript("OnLeave", function(self) self.copy:SetShownHover(false) end)
     block.failed = Kit.Text(block, "t-meta", "agent-error")
     block.failed:SetText("Not delivered ·")
     block.resend = Kit.Link(block, "t-ui", "agent-error", "ink")
     block.resend:SetLabel("Resend")
     block.resend:SetPoint("LEFT", block.failed, "RIGHT", Kit.space["space-1"], 0)
     block.resend:SetScript("OnClick", function() block.onResend() end)
+    return block
+end
+
+function make.copybar(child)
+    local block = CreateFrame("Frame", nil, child)
+    block:EnableMouse(true)
+    block.copy = copyAction(block)
+    block.copy.owner = block
+    block.copy:SetPoint("TOPLEFT")
+    block:SetScript("OnEnter", function(self) self.copy:SetShownHover(true) end)
+    block:SetScript("OnLeave", function(self) self.copy:SetShownHover(false) end)
     return block
 end
 
@@ -58,6 +137,21 @@ function make.paragraph(child)
     local block = linked(CreateFrame("Frame", nil, child))
     block.text = Kit.Text(block, "t-body", "ink")
     Kit.Place(block.text, block, 0, 0)
+    return block
+end
+
+function make.code(child)
+    local block = Kit.Recess(CreateFrame("Frame", nil, child))
+    block.text = Kit.Text(block, "t-meta", "ink")
+    block.copy = Kit.Link(block, "t-meta", "ink-3", "accent")
+    block.copy:SetLabel("Copy")
+    block.copy:SetPoint("TOPRIGHT", -Kit.space["space-2"], -Kit.space["space-1"])
+    block.copy:SetHeight(Kit.space["space-4"])
+    block.copy:SetScript("OnClick", function()
+        if block.onCopy and block.raw then
+            block.onCopy(block.raw)
+        end
+    end)
     return block
 end
 
@@ -87,12 +181,16 @@ function make.card(child)
     block.command = Kit.Recess(CreateFrame("Frame", nil, block))
     block.commandText = Kit.Text(block.command, "t-ui", "ink")
     block.reason = Kit.Text(block, "t-meta", "ink-2")
+    block.options = {}
     block.allow = Kit.Key(block, "Allow", true)
     block.allow:SetPoint("BOTTOMRIGHT", -Kit.space["space-3"], Kit.space["space-3"])
+    block.always = Kit.Key(block, "Allow for Session")
+    block.always:SetPoint("RIGHT", block.allow, "LEFT", -GAP, 0)
     block.deny = Kit.Key(block, "Deny")
-    block.deny:SetPoint("RIGHT", block.allow, "LEFT", -GAP, 0)
-    block.allow:SetScript("OnClick", function() block.onAnswer(true) end)
-    block.deny:SetScript("OnClick", function() block.onAnswer(false) end)
+    block.deny:SetPoint("BOTTOMLEFT", PAD, Kit.space["space-3"])
+    block.allow:SetScript("OnClick", function() block.onAnswer(true, false) end)
+    block.always:SetScript("OnClick", function() block.onAnswer(true, true) end)
+    block.deny:SetScript("OnClick", function() block.onAnswer(false, false) end)
     return block
 end
 
@@ -155,13 +253,19 @@ function Transcript.Build(parent, handlers)
         block.text:ClearAllPoints()
         Kit.Place(block.text, block.bubble, Kit.space["space-3"] + 1, GAP + 1)
         block.bubble:SetSize(bubble, height)
-        local failed = turn.seq and Store.Delivery(turn.seq) == "failed"
+        local failed = turn.seq and T.Transport.Delivery(turn.seq) == "failed"
+        block.copy:Reset()
+        block.copy.raw = turn.text
+        block.copy.onCopy = handlers.copy
+        block.copy:SetShown(not failed)
         block.failed:SetShown(failed)
         block.resend:SetShown(failed)
         block.onResend = function() handlers.resend(turn.seq) end
         if failed then
             block.failed:ClearAllPoints()
             block.failed:SetPoint("TOPRIGHT", block.bubble, "BOTTOMRIGHT", -block.resend:GetWidth() - Kit.space["space-1"], -Kit.space["space-1"])
+            height = height + Kit.space["space-1"] + Kit.space["space-4"]
+        else
             height = height + Kit.space["space-1"] + Kit.space["space-4"]
         end
         return block, place(block, y, height)
@@ -226,14 +330,46 @@ function Transcript.Build(parent, handlers)
         return block, place(block, y, height)
     end
 
-    local function answer(turn, y, width)
+    local function answer(turn, y, width, streaming)
         local first, last = nil, y
+        local group = {}
         for index, piece in ipairs(Format.Blocks(turn.text, Kit.Hex("ink-strong"))) do
-            local block = take(piece.kind == "item" and "item" or "paragraph")
-            block.text:SetText(piece.text)
-            local indent = piece.kind == "item" and Kit.space["space-4"] or 0
-            last = place(block, last + (index > 1 and GAP or 0), measure(block.text, width - indent))
+            local block
+            if piece.kind == "code" then
+                block = take("code")
+                block.raw = piece.raw
+                block.onCopy = handlers.copy
+                block.text:SetText(piece.text)
+                block.text:ClearAllPoints()
+                local copyW = block.copy:GetWidth() + Kit.space["space-2"]
+                Kit.Place(block.text, block, Kit.space["space-2"] + 1, Kit.space["space-2"] + 1)
+                local h = measure(block.text, math.max(60, width - 2 * Kit.space["space-2"] - copyW - 2)) + 2 * Kit.space["space-2"] + 2
+                last = place(block, last + (index > 1 and GAP or 0), math.max(h, Kit.size.control + 4))
+            else
+                block = take(piece.kind == "item" and "item" or "paragraph")
+                block.text:SetText(piece.text)
+                local indent = piece.kind == "item" and Kit.space["space-4"] or 0
+                last = place(block, last + (index > 1 and GAP or 0), measure(block.text, width - indent))
+            end
+            table.insert(group, block)
             first = first or block
+        end
+        if first and not streaming then
+            local bar = take("copybar")
+            bar.copy:Reset()
+            bar.copy.raw = turn.text
+            bar.copy.onCopy = handlers.copy
+            last = place(bar, last + Kit.space["space-1"], Kit.space["space-4"])
+            for _, block in ipairs(group) do
+                block:EnableMouse(true)
+                block:SetScript("OnEnter", function() bar.copy:SetShownHover(true) end)
+                block:SetScript("OnLeave", function() bar.copy:SetShownHover(false) end)
+            end
+        else
+            for _, block in ipairs(group) do
+                block:SetScript("OnEnter", nil)
+                block:SetScript("OnLeave", nil)
+            end
         end
         return first, last
     end
@@ -243,7 +379,13 @@ function Transcript.Build(parent, handlers)
         local approval = thread.approval
         Kit.Paint(block.stripe, approval and "agent-needs" or "agent-error")
         local agent = Format.Agent(thread)
-        block.title:SetText(agent .. (approval and (approval.kind == "file" and " wants to change files" or " wants to run a command") or " stopped"))
+        local isPlan = approval and approval.kind == "plan"
+        local isQuestion = approval and approval.kind == "question"
+        local heading = not approval and " stopped"
+            or isPlan and " has a plan ready"
+            or isQuestion and " has a question"
+            or (approval.kind == "file" and " wants to change files" or " wants to run a command")
+        block.title:SetText(agent .. heading)
         local inner = width - PAD - Kit.space["space-3"]
         local height = Kit.space["space-3"] + Kit.TextHeight(block.title)
         block.command:SetShown(approval ~= nil)
@@ -270,11 +412,41 @@ function Transcript.Build(parent, handlers)
             height = height + GAP + measure(block.reason, inner)
         end
         local answered = approval and Store.Answered(thread)
-        block.allow:SetShown(approval ~= nil)
+        local opts = isQuestion and approval.options or nil
+        for _, optBtn in ipairs(block.options) do
+            optBtn:Hide()
+        end
+        if opts and #opts > 0 then
+            height = height + GAP
+            for i, label in ipairs(opts) do
+                local btn = block.options[i]
+                if not btn then
+                    btn = Kit.Key(block, label, false)
+                    block.options[i] = btn
+                end
+                btn:SetLabel(Format.Escape(label))
+                btn:ClearAllPoints()
+                btn:SetPoint("TOPLEFT", PAD, -height)
+                btn:SetPoint("RIGHT", -Kit.space["space-3"], 0)
+                btn:SetEnabled(not answered)
+                btn:SetScript("OnClick", function() block.onAnswer(true, false, label) end)
+                btn:Show()
+                height = height + Kit.size.control + Kit.space["space-1"]
+            end
+        end
+        local showAllow = approval ~= nil and not isQuestion
+        local showAlways = showAllow and not isPlan
+        block.allow:SetShown(showAllow)
+        block.allow:SetLabel(isPlan and "Approve" or "Allow")
+        block.always:SetShown(showAlways)
         block.deny:SetShown(approval ~= nil)
+        block.deny:SetLabel(isQuestion and "Skip" or "Deny")
+        block.deny:ClearAllPoints()
+        block.deny:SetPoint("BOTTOMLEFT", PAD, Kit.space["space-3"])
         block.allow:SetEnabled(not answered)
+        block.always:SetEnabled(not answered)
         block.deny:SetEnabled(not answered)
-        block.onAnswer = function(allow) handlers.answer(allow) end
+        block.onAnswer = function(allow, always, choice) handlers.answer(allow, always, choice) end
         if approval then
             height = height + Kit.space["space-3"] + Kit.size.control
         end
@@ -324,11 +496,12 @@ function Transcript.Build(parent, handlers)
             if turn.role == "user" then
                 exchange = turn.at or index
                 block, y = user(turn, y + gap, width)
-                sending = sending or (turn.seq ~= nil and Store.Delivery(turn.seq) == "sending")
+                sending = sending or (turn.seq ~= nil and T.Transport.Delivery(turn.seq) == "sending")
             elseif turn.role == "activity" then
                 block, y = steps(turn, thread.id .. "@" .. exchange, y + gap)
             elseif turn.role == "assistant" then
-                block, y = answer(turn, y + gap, width)
+                local streaming = index == #turns and (Store.Rank(thread) == 1 or Store.Pending(thread))
+                block, y = answer(turn, y + gap, width, streaming)
             else
                 block = take("note")
                 block.text:SetText(Format.Escape(turn.text))
@@ -343,7 +516,7 @@ function Transcript.Build(parent, handlers)
             local _, bottom = card(thread, y + TURN, width)
             y = bottom
         elseif Store.Rank(thread) == 1 or Store.Pending(thread) then
-            local _, bottom = working(thread, y + TURN, now, sending)
+            local _, bottom = working(thread, y + Kit.space["space-3"], now, sending)
             y = bottom
         end
         child:SetHeight(y + PAD)

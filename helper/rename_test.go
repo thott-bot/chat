@@ -94,7 +94,7 @@ func TestClaudeModelsRequireInstalledAndSignedIn(t *testing.T) {
 		t.Fatalf("signed-out Codex note: %q", note)
 	}
 	s.codex = "missing"
-	if note := s.payload().Note; note != "Install the Codex CLI or the Claude Code CLI." {
+	if note := s.payload().Note; note != "Install the Codex CLI, the Claude Code CLI or another supported CLI." {
 		t.Fatalf("no CLI note: %q", note)
 	}
 	s.setClaudeAvailability(checkClaude(context.Background(), path))

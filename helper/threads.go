@@ -343,6 +343,24 @@ func (a *activity) summary() string {
 func describe(it cxItem, serverNames map[string]string) string {
 	switch it.Type {
 	case "commandExecution":
+		for _, act := range it.CommandActions {
+			switch act.Type {
+			case "read":
+				if p := firstOf(act.Path, act.Name); p != "" {
+					return "Reading " + filepath.Base(p)
+				}
+			case "listFiles":
+				if act.Path != "" {
+					return "Listing " + filepath.Base(act.Path)
+				}
+				return "Listing files"
+			case "search":
+				if act.Query != "" {
+					return trimText("Searching for "+act.Query, 80)
+				}
+				return "Searching"
+			}
+		}
 		cmd, _, _ := strings.Cut(it.Command, "\n")
 		return trimText("Running "+cmd, 80)
 	case "fileChange":

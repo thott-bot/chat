@@ -8,6 +8,10 @@ import (
 )
 
 func runWatcher() {
+	if !autostartSupported {
+		_ = setAutostart(false, "")
+		return
+	}
 	release, ok := lockFile(filepath.Join(configDir(), "watch.lock"), false)
 	if !ok {
 		return

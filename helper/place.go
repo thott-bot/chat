@@ -19,7 +19,7 @@ const (
 // placeApp moves the app to its usual folder when it opens from anywhere else. It returns the installed executable
 // and the copy it came from, or "" when the app stays where it is.
 func placeApp(s *settings) (exe, from string, err error) {
-	if version == "dev" || s.DeclinedMove {
+	if !autoPlaceApp || version == "dev" || s.DeclinedMove {
 		return "", "", nil
 	}
 	app, err := runningApp()
@@ -61,7 +61,7 @@ func placeApp(s *settings) (exe, from string, err error) {
 		return "", "", fmt.Errorf("replacing %s: %w", dest, err)
 	}
 	exe = appExe(dest)
-	if s.RunWithWoW {
+	if autostartSupported && s.RunWithWoW {
 		if err := setAutostart(true, exe); err != nil {
 			logf("Couldn't point Run with WoW at %s: %v", exe, err)
 		}

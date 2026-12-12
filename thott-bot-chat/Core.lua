@@ -28,8 +28,19 @@ local defaults = {
     list = { group = "project", sort = "recent" },
     extras = true,
     context = {
-        character = false, location = false, quests = false, gear = false, bags = false, talents = false,
-        skills = false, spells = false, target = false, reputation = false, buffs = false,
+        target = false,
+        window = false,
+        buffs = false,
+        errors = false,
+    },
+    prices = {
+        enabled = true,
+        buyout = true,
+        stack = true,
+        history = "7d",
+        qty = true,
+        vendor = true,
+        disenchant = true,
     },
 }
 
@@ -50,9 +61,16 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:SetScript("OnEvent", function(self, event, name)
     if event == "ADDON_LOADED" and name == addonName then
         thott_bot_chat_settings = merge(thott_bot_chat_settings or {}, defaults)
+        thott_bot_chat_sync = thott_bot_chat_sync or {}
         T.settings = thott_bot_chat_settings
     elseif event == "PLAYER_LOGIN" then
         self:UnregisterAllEvents()
+        if T.SyncState then
+            T.SyncState.Init()
+        end
+        if T.Prices then
+            T.Prices.Init()
+        end
         T.Window.Init()
         T.Alerts.Init()
         T.Sync.Start()
@@ -61,12 +79,18 @@ end)
 
 SLASH_THOTT_BOT_CHAT1 = "/thott.bot"
 SLASH_THOTT_BOT_CHAT2 = "/tb"
-SlashCmdList.THOTT_BOT_CHAT = function()
-    T.Window.Toggle()
+SLASH_THOTT_BOT_CHAT3 = "/thott"
+SlashCmdList.THOTT_BOT_CHAT = function(msg)
+    if strtrim(msg or ""):lower() == "sync" and T.SyncState then
+        local pushed = T.SyncState.PushNow(true)
+        DEFAULT_CHAT_FRAME:AddMessage(pushed and "thott.bot: Character synced." or "thott.bot: Character saved for sync on logout or reload.")
+        return
+    end
+    T.Alerts.Open()
 end
 
 function thott_bot_chat_on_addon_compartment_click()
-    T.Window.Toggle()
+    T.Alerts.Open()
 end
 
 function thott_bot_chat_on_addon_compartment_enter(_, button)

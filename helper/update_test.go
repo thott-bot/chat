@@ -203,7 +203,7 @@ func TestUpdateInstallsAndRelaunchesTheNewVersion(t *testing.T) {
 	if v := nextView(t, shown); v.check != checkRunning {
 		t.Fatalf("while checking: %+v", v)
 	}
-	if v := nextView(t, shown); v.update != "0.2.0" || v.updating != updateDownloading || updateTitle(v) != "Downloading thott.bot chat 0.2.0…" {
+	if v := nextView(t, shown); v.update != "0.2.0" || v.updating != updateDownloading || updateTitle(v) != "Downloading thott.bot 0.2.0…" {
 		t.Fatalf("after finding 0.2.0: %+v", v)
 	}
 	if v := nextView(t, shown); v.update != "0.2.0" || v.updating != updateReady || updateTitle(v) != "Install 0.2.0 and Restart" {

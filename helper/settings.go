@@ -14,6 +14,8 @@ import (
 type settings struct {
 	WowDir       string `json:"wowDir"`
 	RunWithWoW   bool   `json:"runWithWoW"`
+	InGameChat   *bool  `json:"inGameChat,omitempty"`
+	Market       string `json:"market,omitempty"`
 	DeclinedMove bool   `json:"declinedMove,omitempty"`
 }
 
@@ -26,18 +28,18 @@ func configDir() string {
 }
 
 func loadSettings() settings {
+	s := settings{RunWithWoW: true}
 	path := filepath.Join(configDir(), "settings.json")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return settings{}
+		return s
 	}
-	var s settings
 	if err == nil {
 		err = json.Unmarshal(data, &s)
 	}
 	if err != nil {
 		logf("Couldn't read %s, so thott.bot chat is using default settings: %v. Choosing a WoW folder or turning on Run with WoW saves new ones.", path, err)
-		return settings{}
+		return settings{RunWithWoW: true}
 	}
 	return s
 }

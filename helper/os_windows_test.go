@@ -49,7 +49,7 @@ func loginItemTarget(t *testing.T) string {
 		t.Fatal(err)
 	}
 	defer k.Close()
-	v, _, err := k.GetStringValue("thott.bot chat")
+	v, _, err := k.GetStringValue("thott.bot")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func loginItemTarget(t *testing.T) string {
 
 func checkShortcut(t *testing.T, exe string) {
 	dir, _ := startMenuDir()
-	if !isFile(filepath.Join(dir, "thott.bot chat.lnk")) {
+	if !isFile(filepath.Join(dir, "thott.bot.lnk")) {
 		t.Fatalf("no Start menu shortcut for %s", exe)
 	}
 }

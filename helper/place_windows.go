@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	appName      = "thott.bot chat.exe"
-	releaseAsset = "thott.bot-chat-Windows.zip"
+	appName      = "thott.bot.exe"
+	releaseAsset = "thott.bot-Windows.zip"
+	autoPlaceApp = true
 )
 
 var (
@@ -117,7 +118,7 @@ func addShortcut(exe string) error {
 		return err
 	}
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", shortcutScript)
-	cmd.Env = append(os.Environ(), "THOTT_BOT_CHAT_SHORTCUT="+filepath.Join(dir, "thott.bot chat.lnk"), "THOTT_BOT_CHAT_TARGET="+exe)
+	cmd.Env = append(os.Environ(), "THOTT_BOT_CHAT_SHORTCUT="+filepath.Join(dir, "thott.bot.lnk"), "THOTT_BOT_CHAT_TARGET="+exe)
 	hideWindow(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))

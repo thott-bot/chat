@@ -112,6 +112,12 @@ function Kit.Edge(frame)
     return edges
 end
 
+function Kit.Groove(frame, offset, indent)
+    local top = Kit.Hairline(frame, "edge", "TOP", { offset = offset or 0, indent = indent or 0 })
+    local bot = Kit.Hairline(frame, "bevel-light", "TOP", { offset = (offset or 0) + 1, indent = indent or 0, layer = "ARTWORK" })
+    return top, bot
+end
+
 function Kit.Panel(frame, surface)
     frame.fill = Kit.Fill(frame, surface or "surface-1")
     frame.edges = Kit.Edge(frame)
@@ -119,10 +125,17 @@ function Kit.Panel(frame, surface)
     return frame
 end
 
+function Kit.InnerRim(frame)
+    for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+        Kit.Hairline(frame, "line", side, { pixels = 1, indent = 1 })
+    end
+end
+
 function Kit.Recess(frame)
     frame.fill = Kit.Fill(frame, "well")
     frame.edges = Kit.Edge(frame)
     frame.bevel = Kit.Hairline(frame, "bevel-shade", "TOP", { pixels = 1, layer = "ARTWORK" })
+    Kit.Hairline(frame, "bevel-light", "BOTTOM", { offset = -1, layer = "ARTWORK" })
     return frame
 end
 
@@ -216,9 +229,26 @@ function Kit.Key(parent, label, gold)
     key.label:SetPoint("CENTER")
     local function paint(hover, down)
         local enabled = key:IsEnabled()
-        Kit.Paint(key.fill, not enabled and "surface-2" or gold and "gold" or hover and "surface-4" or "surface-3")
-        Kit.Paint(key.bevel, down and "bevel-shade" or "bevel-light")
-        key.bevel:SetShown(enabled)
+        if not enabled then
+            Kit.Paint(key.fill, "surface-2")
+            key.bevel:SetShown(false)
+        elseif gold then
+            if down then
+                key.fill:SetColorTexture(0.84, 0.69, 0.31, 1)
+                Kit.Paint(key.bevel, "bevel-shade")
+            elseif hover then
+                key.fill:SetColorTexture(0.96, 0.84, 0.50, 1)
+                key.bevel:SetColorTexture(1, 1, 1, 0.28)
+            else
+                Kit.Paint(key.fill, "gold")
+                key.bevel:SetColorTexture(1, 1, 1, 0.28)
+            end
+            key.bevel:SetShown(true)
+        else
+            Kit.Paint(key.fill, hover and "surface-4" or "surface-3")
+            Kit.Paint(key.bevel, down and "bevel-shade" or "bevel-light")
+            key.bevel:SetShown(true)
+        end
         Kit.Paint(key.label, not enabled and "ink-3" or gold and "bg" or "ink")
         if key.glyph then
             key.glyph:SetInk(not enabled and "ink-3" or gold and "bg" or "ink")
@@ -368,6 +398,7 @@ local tip
 
 -- The design system's tooltip (.tb-tip): surface-2, a line edge, space-2 by space-3 padding, at most tip-measure wide.
 local function showTip(owner, value)
+    local padX, padY = tokens.space["space-3"], tokens.space["space-2"]
     if not tip then
         tip = CreateFrame("Frame", nil, UIParent)
         tip:SetFrameStrata("TOOLTIP")
@@ -379,12 +410,24 @@ local function showTip(owner, value)
         tip.text = Kit.Text(tip, "t-ui", "ink")
         tip.text:SetJustifyH("LEFT")
         tip.text:SetWordWrap(true)
-        Kit.Place(tip.text, tip, tokens.space["space-3"], tokens.space["space-2"])
+        -- Anchor TOPLEFT only so explicit SetWidth controls wrapping cleanly instead of locking to the previous frame size.
+        tip.text:SetPoint("TOPLEFT", tip, "TOPLEFT", padX, -padY)
     end
     tip.text:SetWidth(0)
     tip.text:SetText(value)
-    tip.text:SetWidth(math.min(tip.text:GetUnboundedStringWidth(), tokens.size["tip-measure"]))
-    tip:SetSize(tip.text:GetWidth() + tokens.space["space-3"] * 2, Kit.TextHeight(tip.text) + tokens.space["space-2"] * 2)
+    local maxW = math.ceil(math.min(tip.text:GetUnboundedStringWidth(), tokens.size["tip-measure"]))
+    tip.text:SetWidth(maxW)
+    local w = maxW
+    if tip.text.GetWrappedWidth then
+        local raw = tip.text:GetWrappedWidth()
+        local wrapped = raw and math.ceil(raw) or 0
+        if wrapped > 0 and wrapped < w then
+            w = wrapped
+            tip.text:SetWidth(w)
+        end
+    end
+    local h = math.ceil(Kit.TextHeight(tip.text))
+    tip:SetSize(w + padX * 2, h + padY * 2)
     tip.owner = owner
     -- Like WoW's ANCHOR_CURSOR: the bottom-left corner follows the pointer.
     local function follow(self)
@@ -423,18 +466,31 @@ function Kit.Label(parent, text)
     return label
 end
 
-function Kit.Option(parent, onClick)
+function Kit.Option(parent, onClick, desc)
     local option = CreateFrame("Button", nil, parent)
-    option:SetHeight(tokens.size.control)
+    option:SetHeight(desc and 36 or tokens.size.control)
     option.mark = option:CreateTexture(nil, "ARTWORK")
     option.mark:SetSize(tokens.space["space-1"], tokens.space["space-1"])
-    option.mark:SetPoint("LEFT")
     option.text = Kit.Text(option, "t-ui", "ink-3")
-    option.text:SetPoint("LEFT", option.mark, "RIGHT", tokens.space["space-2"], 0)
+    if desc then
+        option.mark:SetPoint("TOPLEFT", 0, -10)
+        option.text:SetPoint("TOPLEFT", option.mark, "TOPRIGHT", tokens.space["space-2"], 6)
+        option.desc = Kit.Text(option, "t-meta", "ink-3")
+        option.desc:SetPoint("TOPLEFT", option.text, "BOTTOMLEFT", 0, 0)
+        option.desc:SetPoint("RIGHT")
+        option.desc:SetWordWrap(false)
+        option.desc:SetText(desc)
+    else
+        option.mark:SetPoint("LEFT")
+        option.text:SetPoint("LEFT", option.mark, "RIGHT", tokens.space["space-2"], 0)
+    end
     local function paint(self, hover)
         local enabled = self:IsEnabled()
         Kit.Paint(self.mark, not enabled and "line" or self.on and "accent" or "line-strong")
         Kit.Paint(self.text, not enabled and "line-strong" or (self.on or hover) and "ink" or "ink-3")
+        if self.desc then
+            Kit.Paint(self.desc, enabled and "ink-3" or "line-strong")
+        end
     end
     option:SetScript("OnEnter", function(self) paint(self, true) end)
     option:SetScript("OnLeave", function(self) paint(self) end)
@@ -473,11 +529,24 @@ function Kit.Spinner(parent)
     end
     -- Same as the website's spinner: each dot is full for the first half of a 0.6 s cycle and at 0.25 for the rest.
     -- Each dot is 0.2 s behind the dot before it.
-    spinner:SetScript("OnUpdate", function(self)
+    local function draw(self)
         local now = GetTime()
         for index, dot in ipairs(self.dots) do
             dot:SetAlpha((now - (index - 1) * 0.2) % 0.6 < 0.3 and 1 or 0.25)
         end
+    end
+    local wait = 0
+    spinner:SetScript("OnShow", function(self)
+        wait = 0
+        draw(self)
+    end)
+    spinner:SetScript("OnUpdate", function(self, elapsed)
+        wait = wait + elapsed
+        if wait < 0.1 then
+            return
+        end
+        wait = wait % 0.1
+        draw(self)
     end)
     return spinner
 end
@@ -505,16 +574,23 @@ function Kit.Scroll(parent)
     end
     -- When settled over a list that can scroll, poll the pointer to show the thumb. The rows take the mouse, so the
     -- scroll frame gets no OnEnter.
+    local hoverWait = 0
     local function update(self, elapsed)
         local current = self:GetVerticalScroll()
         if math.abs(self.target - current) > 0.5 then
+            hoverWait = 0
             self:SetVerticalScroll(current + (self.target - current) * math.min(1, elapsed * 16))
             place(self)
         elseif current ~= self.target then
+            hoverWait = 0
             self:SetVerticalScroll(self.target)
             place(self)
         elseif self:GetVerticalScrollRange() > 0 then
-            self.thumb:SetShown(self:IsMouseOver())
+            hoverWait = hoverWait + elapsed
+            if hoverWait >= 0.1 then
+                hoverWait = 0
+                self.thumb:SetShown(self:IsMouseOver())
+            end
         else
             self:SetScript("OnUpdate", nil)
         end
@@ -546,41 +622,129 @@ function Kit.Scroll(parent)
     return scroll
 end
 
-function Kit.Popover(owner)
-    local popover = Kit.Panel(CreateFrame("Frame", nil, owner), "surface-1")
+function Kit.MenuRow(parent, onClick, isSub)
+    local row = CreateFrame("Button", nil, parent)
+    row:SetHeight(tokens.size.control)
+    row.hover = Kit.Fill(row, "surface-3")
+    row.hover:Hide()
+    local pad = tokens.space["space-3"]
+    if not isSub then
+        row.mark = row:CreateTexture(nil, "ARTWORK")
+        row.mark:SetSize(tokens.space["space-1"], tokens.space["space-1"])
+        row.mark:SetPoint("LEFT", pad, 0)
+    end
+    row.text = Kit.Text(row, "t-ui", "ink-3")
+    row.text:SetPoint("LEFT", pad + tokens.space["space-1"] + tokens.space["space-2"], 0)
+    row.text:SetWordWrap(false)
+    if isSub then
+        row.arrow = Kit.Glyph(row, "next", "ink-3")
+        row.arrow:SetPoint("RIGHT", -pad, 0)
+        row.picked = Kit.Text(row, "t-meta", "accent")
+        row.picked:SetPoint("RIGHT", row.arrow, "LEFT", -tokens.space["space-1"], 0)
+        row.picked:SetWordWrap(false)
+        row.picked:Hide()
+        row.text:SetPoint("RIGHT", row.picked, "LEFT", -tokens.space["space-2"], 0)
+    else
+        row.text:SetPoint("RIGHT", -pad, 0)
+    end
+    local function paint(self, over)
+        local lit = over or self.expanded
+        self.hover:SetShown(lit)
+        if self.mark then
+            Kit.Paint(self.mark, self.on and "accent" or "line-strong")
+        end
+        Kit.Paint(self.text, (self.on or self.hasPick or lit) and "ink" or "ink-3")
+        if self.arrow then
+            self.arrow:SetInk(lit and "ink" or "ink-3")
+        end
+    end
+    row:SetScript("OnEnter", function(self)
+        paint(self, true)
+        if self.onHover then self.onHover(self) end
+    end)
+    row:SetScript("OnLeave", function(self) paint(self, false) end)
+    row:SetScript("OnClick", onClick)
+    function row:Set(label, on, pickedLabel)
+        self.on = on
+        self.hasPick = pickedLabel ~= nil and pickedLabel ~= ""
+        self.text:SetText(label)
+        if self.picked then
+            self.picked:SetText(pickedLabel or "")
+            self.picked:SetShown(self.hasPick)
+        end
+        paint(self, self:IsMouseOver())
+    end
+    function row:SetExpanded(exp)
+        self.expanded = exp
+        paint(self, self:IsMouseOver())
+    end
+    return row
+end
+
+function Kit.Popover(owner, triggers)
+    local popover = Kit.Panel(CreateFrame("Frame", nil, owner), "surface-2")
+    Kit.InnerRim(popover)
     popover:SetFrameStrata("DIALOG")
+    popover:SetClampedToScreen(true)
     popover:EnableMouse(true)
     popover:Hide()
     popover:SetScript("OnShow", function(self) self:RegisterEvent("GLOBAL_MOUSE_DOWN") end)
     popover:SetScript("OnHide", function(self) self:UnregisterEvent("GLOBAL_MOUSE_DOWN") end)
     popover:SetScript("OnEvent", function(self)
-        if not self:IsMouseOver() and not owner:IsMouseOver() then
-            self:Hide()
+        if self:IsMouseOver() or (self.flyout and self.flyout:IsShown() and self.flyout:IsMouseOver()) then
+            return
         end
+        if triggers then
+            for _, trigger in ipairs(triggers) do
+                if trigger and trigger:IsShown() and trigger:IsMouseOver() then
+                    return
+                end
+            end
+        elseif owner:IsMouseOver() then
+            return
+        end
+        self:Hide()
     end)
     return popover
 end
 
-local function rise(region)
+-- Play in reverse (Play(true)): WoW's Translation animates from offset -> 0 and lands cleanly on (0, 0) with no snap.
+-- Only attach the Order 2 hold when a delay is requested; a 0s Order 2 hold causes a 1-frame reverse-order stutter.
+local function rise(region, withHold)
+    local group = region:CreateAnimationGroup()
+    if withHold then
+        group.hold = group:CreateAnimation("Alpha")
+        group.hold:SetFromAlpha(0)
+        group.hold:SetToAlpha(0)
+        group.hold:SetOrder(2)
+    end
+    local drop = group:CreateAnimation("Translation")
+    drop:SetOffset(0, -tokens.space["space-1"])
+    drop:SetDuration(tokens.motion["motion-3"])
+    drop:SetSmoothing("IN")
+    drop:SetOrder(1)
+    local fade = group:CreateAnimation("Alpha")
+    fade:SetFromAlpha(1)
+    fade:SetToAlpha(0)
+    fade:SetDuration(tokens.motion["motion-3"])
+    fade:SetSmoothing("IN")
+    fade:SetOrder(1)
+    return group
+end
+
+-- Pure alpha fade for staggered children inside an already-translating popover, avoiding double-Translation pixel snaps.
+local function fadeIn(region)
     local group = region:CreateAnimationGroup()
     group.hold = group:CreateAnimation("Alpha")
     group.hold:SetFromAlpha(0)
     group.hold:SetToAlpha(0)
     group.hold:SetOrder(1)
-    local drop = group:CreateAnimation("Translation")
-    drop:SetOffset(0, -tokens.space["space-2"])
-    drop:SetDuration(0)
-    drop:SetOrder(1)
-    local lift = group:CreateAnimation("Translation")
-    lift:SetOffset(0, tokens.space["space-2"])
-    lift:SetDuration(tokens.motion["motion-3"])
-    lift:SetSmoothing("OUT")
-    lift:SetOrder(2)
-    local fade = group:CreateAnimation("Alpha")
-    fade:SetFromAlpha(0)
-    fade:SetToAlpha(1)
-    fade:SetDuration(tokens.motion["motion-3"])
-    fade:SetOrder(2)
+    local alpha = group:CreateAnimation("Alpha")
+    alpha:SetFromAlpha(0)
+    alpha:SetToAlpha(1)
+    alpha:SetDuration(tokens.motion["motion-3"])
+    alpha:SetSmoothing("OUT")
+    alpha:SetOrder(2)
     return group
 end
 
@@ -619,13 +783,35 @@ function Kit.Tween(region, duration, step, done)
 end
 
 function Kit.Rise(region, delay)
-    region.rise = region.rise or rise(region)
-    region.rise.hold:SetDuration(delay or 0)
+    local d = delay or 0
+    if d > 0 then
+        region.riseDelay = region.riseDelay or rise(region, true)
+        region.riseDelay.hold:SetDuration(d)
+    else
+        region.rise = region.rise or rise(region, false)
+    end
     if region.leave then
         region.leave:Stop()
     end
     region:Show()
-    region.rise:Restart()
+    if d > 0 then
+        region.riseDelay:Stop()
+        region.riseDelay:Play(true)
+    else
+        region.rise:Stop()
+        region.rise:Play(true)
+    end
+end
+
+function Kit.Fade(region, delay)
+    region.fadeIn = region.fadeIn or fadeIn(region)
+    region.fadeIn.hold:SetDuration(delay or 0)
+    if region.leave then
+        region.leave:Stop()
+    end
+    region:Show()
+    region.fadeIn:Stop()
+    region.fadeIn:Play()
 end
 
 function Kit.Leave(region)

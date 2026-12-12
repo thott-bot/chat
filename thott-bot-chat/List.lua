@@ -17,11 +17,11 @@ local function row(child, onSelect)
     button.rule = Kit.Hairline(button, "line", "TOP", { indent = PAD })
     button.mark = button:CreateTexture(nil, "ARTWORK")
     button.mark:SetSize(Kit.space["space-2"], Kit.space["space-2"])
-    button.mark:SetPoint("TOPLEFT", Kit.space["space-3"], -(ROW / 2 - Kit.space["space-4"] + Kit.space["space-1"]))
+    button.mark:SetPoint("TOPLEFT", Kit.space["space-1"] + 2, -(ROW / 2 - Kit.space["space-4"] + Kit.space["space-1"]))
     button.spinner = Kit.Spinner(button)
     button.spinner:SetPoint("LEFT", button.mark, "LEFT", 0, 0)
     button.title = Kit.Text(button, "t-ui", "ink")
-    button.title:SetPoint("TOPLEFT", Kit.space["space-8"], -(ROW / 2 - Kit.space["space-4"]))
+    button.title:SetPoint("TOPLEFT", Kit.space["space-4"] + Kit.space["space-1"], -(ROW / 2 - Kit.space["space-4"]))
     button.title:SetPoint("RIGHT", -PAD, 0)
     button.title:SetHeight(Kit.space["space-4"])
     button.title:SetJustifyV("MIDDLE")
@@ -114,19 +114,19 @@ function List.Build(parent, onSelect)
         y = y + Kit.size.control
     end
     label("Group")
-    option("group", "project", "By project")
+    option("group", "project", "By Project")
     option("group", "none", "None")
     y = y + Kit.space["space-2"]
     label("Sort")
     option("sort", "recent", "Recent")
-    option("sort", "needs", "Needs you first")
+    option("sort", "needs", "Needs You First")
     menu:SetSize(168, y + Kit.space["space-3"])
 
     function list:Render(current, now)
         self.current = current
         local choice = T.settings.list
         local byProject = choice.group == "project"
-        sort:SetLabel((byProject and "Projects" or "All") .. " · " .. (choice.sort == "recent" and "Recent" or "Needs you first"))
+        sort:SetLabel((byProject and "Projects" or "All") .. " · " .. (choice.sort == "recent" and "Recent" or "Needs You First"))
         for _, button in ipairs(options) do
             button:Set(button.name, choice[button.key] == button.value)
         end
@@ -140,7 +140,7 @@ function List.Build(parent, onSelect)
                 headings[labels] = text
                 text:SetText(Format.Escape(group.project))
                 text:ClearAllPoints()
-                text:SetPoint("TOPLEFT", Kit.space["space-8"], -(top + HEAD - Kit.space["space-1"] - Kit.space["space-4"]))
+                text:SetPoint("TOPLEFT", Kit.space["space-4"] + Kit.space["space-1"], -(top + HEAD - Kit.space["space-1"] - Kit.space["space-4"]))
                 text:SetPoint("RIGHT", -PAD, 0)
                 text:Show()
                 table.insert(shown, text)
@@ -152,6 +152,8 @@ function List.Build(parent, onSelect)
                 local button = rows[used] or row(scroll.child, onSelect)
                 rows[used] = button
                 button.id = thread.id
+                button.thread = thread
+                button.byProject = byProject
                 button.isCurrent = thread.id == current
                 button.current:SetShown(button.isCurrent)
                 button.rule:SetShown(previous ~= nil and not button.isCurrent and not previous.isCurrent)
@@ -161,6 +163,7 @@ function List.Build(parent, onSelect)
                 if not byProject and thread.project then
                     status = status .. " · " .. thread.project
                 end
+                button.lastStatus = status
                 button.status:SetText(Format.Escape(status))
                 local rank = Store.Rank(thread)
                 button.mark:SetShown(rank == 0)
@@ -176,12 +179,31 @@ function List.Build(parent, onSelect)
             end
         end
         for index = used + 1, #rows do
+            rows[index].thread = nil
             rows[index]:Hide()
         end
         for index = labels + 1, #headings do
             headings[index]:Hide()
         end
+        self.used = used
         scroll.child:SetHeight(top + Kit.space["space-2"])
+    end
+
+    function list:Tick(now)
+        for index = 1, self.used or 0 do
+            local button = rows[index]
+            local thread = button.thread
+            if thread then
+                local status = Format.Agent(thread) .. " · " .. Format.Status(thread, now)
+                if not button.byProject and thread.project then
+                    status = status .. " · " .. thread.project
+                end
+                if status ~= button.lastStatus then
+                    button.lastStatus = status
+                    button.status:SetText(Format.Escape(status))
+                end
+            end
+        end
     end
 
     function list:Reveal()

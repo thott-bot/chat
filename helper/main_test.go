@@ -51,22 +51,22 @@ func TestTrayStatus(t *testing.T) {
 		detail string
 		alert  bool
 	}{
-		{"no folder", func(a *app) {}, "Choose your WoW folder", "", true},
-		{"closed", func(a *app) { a.wowDir = "/wow" }, "Waiting for World of Warcraft", "", false},
-		{"setup failed", func(a *app) { a.wowDir, a.problem = "/wow", "Setup failed: disk full" }, "Waiting for World of Warcraft", "Setup failed: disk full", false},
-		{"restart", func(a *app) { a.wowDir, a.running, a.restart = "/wow", true, true }, "Restart WoW to finish setup", "", true},
-		{"no CLI", func(a *app) { a.wowDir, a.running, a.sess, s.codex = "/wow", true, s, "missing" }, "Codex CLI or Claude Code CLI not found", "", true},
+		{"no folder", func(a *app) {}, "WoW folder needed", "", true},
+		{"closed", func(a *app) { a.wowDir = "/wow" }, "Waiting for WoW", "", false},
+		{"setup failed", func(a *app) { a.wowDir, a.problem = "/wow", "Setup failed: disk full" }, "Waiting for WoW", "Setup failed: disk full", false},
+		{"restart", func(a *app) { a.wowDir, a.running, a.restart = "/wow", true, true }, "WoW restart needed", "", true},
+		{"no CLI", func(a *app) { a.wowDir, a.running, a.sess, s.codex = "/wow", true, s, "missing" }, "No supported CLI found", "", true},
 		{"Claude signed out", func(a *app) {
 			a.wowDir, a.running, a.sess, s.codex, s.claudeInstalled = "/wow", true, s, "missing", true
-		}, "Sign in to the Claude Code CLI", "", true},
+		}, "Claude Code CLI signed out", "", true},
 		{"signed out", func(a *app) {
 			a.wowDir, a.running, a.sess, s.codex, s.claudeInstalled = "/wow", true, s, "signed-out", false
-		}, "Sign in to the Codex CLI", "", true},
+		}, "Codex CLI signed out", "", true},
 		{"no addon", func(a *app) { a.wowDir, a.running, a.sess, s.codex = "/wow", true, s, "ready" }, "Waiting for the addon", "", false},
 		{"connected", func(a *app) {
 			a.wowDir, a.running, a.sess = "/wow", true, s
 			s.codex, s.hello, s.order = "ready", time.Now().Add(-12*time.Second), []string{"a", "b"}
-		}, "Connected", "2 threads", false},
+		}, "Connected", "2 chats", false},
 		{"write error", func(a *app) {
 			a.wowDir, a.running, a.sess = "/wow", true, s
 			s.writeErr = "Couldn't write the payload: denied"
@@ -112,7 +112,7 @@ func TestOutdatedAddonInRunningWoWAsksForARestart(t *testing.T) {
 
 	a := newApp()
 	a.poll()
-	if p := readPayloadFile(t, payloadPath(wow)); a.view().status != "Restart WoW to finish setup" || p.V != protocolVersion || p.Codex != "restart" || p.Note != restartNote {
+	if p := readPayloadFile(t, payloadPath(wow)); a.view().status != "WoW restart needed" || p.V != protocolVersion || p.Codex != "restart" || p.Note != restartNote {
 		t.Fatalf("WoW started with an outdated addon: menu %q, payload %+v", a.view().status, p)
 	}
 	a.shutdown()
@@ -143,8 +143,9 @@ func TestQuitWithWoWFollowsTheCurrentOption(t *testing.T) {
 				stopSess: func() { stopped = true }, exit: func() { exited = true },
 			}
 			a.poll()
-			if !stopped || exited != on {
-				t.Fatalf("Run with WoW=%v, opened automatically=%v: stopped=%v, quit=%v", on, fromWatch, stopped, exited)
+			wantExit := autostartSupported && on
+			if !stopped || exited != wantExit {
+				t.Fatalf("Run with WoW=%v, opened automatically=%v: stopped=%v, quit=%v (want %v)", on, fromWatch, stopped, exited, wantExit)
 			}
 		}
 	}

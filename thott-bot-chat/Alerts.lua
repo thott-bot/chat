@@ -5,7 +5,7 @@ local Alerts = {}
 T.Alerts = Alerts
 
 local TOAST = { width = 280, seconds = 9, stack = 3 }
-local toasts, button = {}, nil
+local toasts, button, menu = {}, nil, nil
 
 local function toast()
     local frame = Kit.Panel(CreateFrame("Button", nil, UIParent), "surface-1")
@@ -113,18 +113,28 @@ end, Alerts)
 
 function Alerts.Tooltip(owner)
     GameTooltip:SetOwner(owner, "ANCHOR_LEFT")
-    GameTooltip:SetText("thott.bot chat")
-    local waiting, working = Store.Waiting(), 0
-    for _, thread in ipairs(Store.Threads()) do
-        if Store.Rank(thread) == 1 then
-            working = working + 1
+    GameTooltip:SetText("thott.bot")
+    local chatOn = T.Sync and T.Sync.ChatAvailable and T.Sync.ChatAvailable()
+    if chatOn then
+        local waiting, working = Store.Waiting(), 0
+        for _, thread in ipairs(Store.Threads()) do
+            if Store.Rank(thread) == 1 then
+                working = working + 1
+            end
+        end
+        if waiting > 0 then
+            GameTooltip:AddLine(waiting == 1 and "1 needs you" or (waiting .. " need you"), NORMAL_FONT_COLOR:GetRGB())
+        end
+        if working > 0 then
+            GameTooltip:AddLine(working .. " working", HIGHLIGHT_FONT_COLOR:GetRGB())
         end
     end
-    if waiting > 0 then
-        GameTooltip:AddLine(waiting .. " need you", NORMAL_FONT_COLOR:GetRGB())
-    end
-    if working > 0 then
-        GameTooltip:AddLine(working .. " working", HIGHLIGHT_FONT_COLOR:GetRGB())
+    local lastAt = T.SyncState and T.SyncState.LastAt and T.SyncState.LastAt()
+    GameTooltip:AddLine(Format.SyncStatus(Store.syncedAt, lastAt), HIGHLIGHT_FONT_COLOR:GetRGB())
+    if chatOn then
+        GameTooltip:AddLine("Left-click for chat · Right-click for menu", 0.72, 0.72, 0.76)
+    else
+        GameTooltip:AddLine("Click for menu · Drag to move", 0.72, 0.72, 0.76)
     end
     GameTooltip:Show()
 end
@@ -165,7 +175,15 @@ local function build()
     Kit.Edge(button.badge)
     button.badge.text = Kit.Text(button.badge, "t-num", "bg")
     button.badge.text:SetPoint("CENTER")
-    button:SetScript("OnClick", T.Window.Toggle)
+    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    button:SetScript("OnClick", function(_, click)
+        GameTooltip:Hide()
+        if click == "RightButton" then
+            Alerts.ToggleMenu()
+        else
+            Alerts.Open()
+        end
+    end)
     button:SetScript("OnEnter", Alerts.Tooltip)
     button:SetScript("OnLeave", function() GameTooltip:Hide() end)
     button:SetScript("OnDragStart", function(self)
@@ -189,6 +207,23 @@ function Alerts.Refresh()
     local waiting = Store.Waiting()
     button.badge:SetShown(waiting > 0)
     button.badge.text:SetText(waiting)
+end
+
+function Alerts.ToggleMenu()
+    if not menu and button and T.Popovers and T.Popovers.Menu then
+        menu = T.Popovers.Menu(button)
+    end
+    if menu then
+        menu:Toggle(button)
+    end
+end
+
+function Alerts.Open()
+    if T.Sync and T.Sync.ChatAvailable and T.Sync.ChatAvailable() then
+        T.Window.Toggle()
+    else
+        Alerts.ToggleMenu()
+    end
 end
 
 function Alerts.Init()

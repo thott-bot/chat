@@ -10,14 +10,14 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/thott-bot/chat"
+	"github.com/thott-bot/addon"
 )
 
 const (
-	offlinePayload = `{"v":4,"rev":0,"codex":"offline","note":"The thott.bot chat app isn't running."}`
+	offlinePayload = `{"v":4,"rev":0,"codex":"offline","note":"The thott.bot app isn't running."}`
 	payloadFolder  = "thott-bot-chat-payload"
-	slotCount      = 128
-	bitCount       = 128
+	slotCount      = 1024
+	bitCount       = 256
 )
 
 func slotName(n int) string { return fmt.Sprintf("thott-bot-chat-slot-%03d", n) }
@@ -77,6 +77,9 @@ func addonCurrent(addOns string) bool {
 	complete := true
 	fs.WalkDir(chat.Addon, "thott-bot-chat", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
+			if path == "thott-bot-chat/PricesData.lua" {
+				return nil
+			}
 			want, _ := fs.ReadFile(chat.Addon, path)
 			have, err := os.ReadFile(filepath.Join(addOns, filepath.FromSlash(path)))
 			if err != nil || !bytes.Equal(have, want) {
@@ -94,33 +97,103 @@ func channelCurrent(addOns string, c channel) bool {
 	return err == nil && string(toc) == c.toc
 }
 
-func installNeeded(wowDir string) bool {
-	addOns := addOnsDir(wowDir)
-	if !addonCurrent(addOns) || !isFile(payloadPath(wowDir)) {
-		return true
+func channelStampPath(wowDir string) string {
+	return filepath.Join(addOnsDir(wowDir), payloadFolder, ".channels")
+}
+
+func channelStamp() string {
+	return fmt.Sprintf("v%d:%d:%d", protocolVersion, slotCount, bitCount)
+}
+
+func channelsCurrent(wowDir string) bool {
+	stamp, err := os.ReadFile(channelStampPath(wowDir))
+	if err != nil || string(stamp) != channelStamp() {
+		return false
 	}
-	for _, c := range channels() {
-		if !channelCurrent(addOns, c) {
-			return true
+	addOns := addOnsDir(wowDir)
+	entries, err := os.ReadDir(addOns)
+	if err != nil {
+		return false
+	}
+	dirs := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs[e.Name()] = true
 		}
 	}
-	return false
+	for n := 1; n <= slotCount; n++ {
+		if !dirs[slotName(n)] {
+			return false
+		}
+	}
+	for n := 1; n <= bitCount; n++ {
+		if !dirs[bitName(n)] {
+			return false
+		}
+	}
+	for _, c := range []channel{
+		{slotName(1), slotTOC(1)},
+		{slotName(slotCount), slotTOC(slotCount)},
+		{bitName(1), bitTOC(1)},
+		{bitName(bitCount), bitTOC(bitCount)},
+	} {
+		if !channelCurrent(addOns, c) {
+			return false
+		}
+	}
+	return true
+}
+
+func chatModeNeeded(wowDir string) bool {
+	return chatModeNeededWith(wowDir, findInstalled)
+}
+
+func chatModeNeededWith(wowDir string, find func(string) string) bool {
+	if find != nil && (find("codex") != "" || find("claude") != "" || anyACPInstalled(find)) {
+		return true
+	}
+	return isFile(filepath.Join(addOnsDir(wowDir), slotName(1), slotName(1)+".toc"))
+}
+
+func installNeeded(wowDir string) bool {
+	return installNeededFor(wowDir, true)
+}
+
+func installNeededFor(wowDir string, withChat bool) bool {
+	addOns := addOnsDir(wowDir)
+	if !addonCurrent(addOns) {
+		return true
+	}
+	if !withChat {
+		return false
+	}
+	if !isFile(payloadPath(wowDir)) || !signalsCurrent(wowDir) {
+		return true
+	}
+	return !channelsCurrent(wowDir)
 }
 
 func install(wowDir string) ([]string, error) {
+	return installFor(wowDir, true)
+}
+
+func installFor(wowDir string, withChat bool) ([]string, error) {
 	addOns := addOnsDir(wowDir)
 	var done []string
 	if err := os.MkdirAll(addOns, 0o755); err != nil {
 		return done, err
 	}
 	// When anything is out of date, the payload on disk can be from an older app or be the restart notice. Replace it.
-	needed := installNeeded(wowDir)
+	needed := installNeededFor(wowDir, withChat)
 	if !addonCurrent(addOns) {
 		if err := copyAddon(addOns); err != nil {
 			return done, fmt.Errorf("installing the addon: %w", err)
 		}
 		want, _ := fs.ReadFile(chat.Addon, "thott-bot-chat/thott-bot-chat.toc")
-		done = append(done, "installed thott.bot chat "+tocVersion(want))
+		done = append(done, "installed thott.bot "+tocVersion(want))
+	}
+	if !withChat {
+		return done, nil
 	}
 	if needed {
 		path := payloadPath(wowDir)
@@ -148,6 +221,19 @@ func install(wowDir string) ([]string, error) {
 	}
 	if updated > 0 {
 		done = append(done, fmt.Sprintf("prepared %d slot and bit addons", updated))
+	}
+	if err := os.MkdirAll(filepath.Dir(channelStampPath(wowDir)), 0o755); err != nil {
+		return done, err
+	}
+	if err := os.WriteFile(channelStampPath(wowDir), []byte(channelStamp()), 0o644); err != nil {
+		return done, err
+	}
+	reset, err := installSignals(wowDir)
+	if err != nil {
+		return done, fmt.Errorf("preparing the signal files: %w", err)
+	}
+	if reset > 0 {
+		done = append(done, fmt.Sprintf("prepared %d signal files", reset))
 	}
 	changed, err := collapseCategory(wowDir)
 	if err != nil {
@@ -182,6 +268,9 @@ func copyAddon(addOns string) error {
 	if err != nil {
 		os.RemoveAll(tmp)
 		return err
+	}
+	if prevPrices, err := os.ReadFile(filepath.Join(target, "PricesData.lua")); err == nil && len(prevPrices) > 120 {
+		_ = os.WriteFile(filepath.Join(tmp, "PricesData.lua"), prevPrices, 0o644)
 	}
 	if err := os.Rename(target, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		os.RemoveAll(tmp)
