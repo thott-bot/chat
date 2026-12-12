@@ -1,6 +1,6 @@
 module github.com/thott-bot/addon
 
-go 1.26.10
+go 1.26.12
 
 require (
 	fyne.io/systray v1.12.2
